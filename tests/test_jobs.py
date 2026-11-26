@@ -498,3 +498,42 @@ async def test_the_owner_gets_the_error_of_their_own_links_in_private(setup):
     bot.calls.clear()
     await run(blocked_everywhere, site="SoundCloud", url="https://soundcloud.com/a/d", user_id=8)  # someone else's link
     assert bot.names() == ["send_message", "delete_message"]
+
+
+async def test_the_owner_gets_the_errors_of_groups_and_channels_they_are_in(setup):
+    cfg, db, bot, queue, run = setup
+    queue.cfg = Config(**(vars(cfg) | {"owner_id": 7}))
+    lookups = []
+
+    async def get_chat_member(chat_id, user_id):
+        lookups.append((chat_id, user_id))
+        if chat_id == -1003 and user_id == 7:
+            raise jobs_module.TelegramError("Bad Request: member list is inaccessible")  # a channel where the bot isn't an admin
+        status = "left" if chat_id == -1002 and user_id == 7 else "member"
+        return SimpleNamespace(status=status, user=SimpleNamespace(full_name="Friend <3"))
+
+    async def get_chat(chat_id):
+        return SimpleNamespace(title="Music & friends")
+
+    bot.get_chat_member, bot.get_chat = get_chat_member, get_chat
+    failing = fake_download(0, error="unavailable")
+    links = {"site": "SoundCloud", "url": "https://soundcloud.com/a/b", "user_id": 8, "chat_type": "supergroup"}
+
+    job = await run(failing, chat_id=-1001234, **links)
+    assert bot.names() == ["send_message", "delete_message", "send_message"]
+    (chat_id, text) = bot.calls[2][1]
+    assert chat_id == 7
+    assert text.startswith(
+        '⚠️ <b>SoundCloud</b>: a download from <a href="tg://user?id=8">Friend &lt;3</a> in '
+        f'<a href="https://t.me/c/1234/10">Music &amp; friends</a> failed (unavailable), job {job.id}\nhttps://soundcloud.com/a/b'
+    )
+
+    bot.calls.clear()
+    await run(failing, chat_id=-1001234, **links | {"user_id": None, "chat_type": "channel"})  # a channel post
+    assert "a download in <a href" in bot.calls[2][1][1]
+    assert lookups.count((-1001234, 7)) == 1  # whether the owner is in the chat is remembered
+
+    for chat_id in (-1002, -1003, 5):  # the owner left the group; the bot can't tell; someone's private chat
+        bot.calls.clear()
+        await run(failing, chat_id=chat_id, **links | {"chat_type": "private" if chat_id == 5 else "supergroup"})
+        assert bot.names() == ["send_message", "delete_message"]

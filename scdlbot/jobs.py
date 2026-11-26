@@ -16,7 +16,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import httpx
-from telegram import Bot, LinkPreviewOptions, ReplyParameters
+from telegram import Bot, Chat, ChatMember, LinkPreviewOptions, ReplyParameters
 from telegram.constants import ParseMode
 from telegram.error import Forbidden, TelegramError
 
@@ -34,6 +34,7 @@ log = logging.getLogger(__name__)
 POOLS = {site.name: site.pool for site in SITES}
 NO_PREVIEW = LinkPreviewOptions(is_disabled=True)
 RESUME_MAX_AGE = 3600  # after a restart, re-run queued jobs younger than this
+OWNER_CHATS_TTL = 3600  # how long whether the owner is in a chat is remembered
 
 
 def pool_for(site: str) -> str:
@@ -59,6 +60,7 @@ class JobQueue:
         self.last_progress = time.monotonic()
         self.workers: list[asyncio.Task] = []
         self.last_errors: dict[str, str] = {}  # site: the latest download error, for owner alerts
+        self.owner_chats: dict[int, tuple[float, str | None]] = {}  # chat: (when checked, its title if the owner is in it)
 
     def size(self) -> int:
         return sum(queue.qsize() for queue in self.queues.values())
@@ -185,7 +187,7 @@ class JobQueue:
         if job.status != "cancelled":
             await self._report(job, total)
             await self._delete_wait_message(job)
-            if job.error and self.cfg.owner_id and job.user_id == self.cfg.owner_id:
+            if job.error and self.cfg.owner_id:
                 await self._report_to_owner(job, tries, sender.failed)
 
     async def _download_through(
@@ -308,9 +310,39 @@ class JobQueue:
         except TelegramError as exc:
             log.info("Job %s: could not report: %s", job.id, exc)
 
+    async def _owner_chat_title(self, chat_id: int) -> str | None:
+        """The chat's title if the owner is in it (a member, an admin...), else None. Remembered for OWNER_CHATS_TTL."""
+        checked, title = self.owner_chats.get(chat_id, (float("-inf"), None))
+        if time.monotonic() - checked < OWNER_CHATS_TTL:
+            return title
+        title = None
+        try:
+            member = await self.bot.get_chat_member(chat_id, self.cfg.owner_id)
+            if member.status in (ChatMember.OWNER, ChatMember.ADMINISTRATOR, ChatMember.MEMBER) or getattr(member, "is_member", False):
+                title = (await self.bot.get_chat(chat_id)).title or str(chat_id)
+        except TelegramError as exc:  # e.g. a channel where the bot isn't an admin
+            log.info("Could not tell if the owner is in chat %s: %s", chat_id, exc)
+        self.owner_chats[chat_id] = (time.monotonic(), title)
+        return title
+
     async def _report_to_owner(self, job: Job, tries: list[str], unsent: int) -> None:
-        """The owner's own failed links: what went wrong, in a private chat, like the site alerts (in addition to the usual reply)."""
-        text = f"⚠️ <b>{html.escape(job.site)}</b>: your download {job.status} ({html.escape(job.error or '')}), job {job.id}\n{html.escape(job.url)}"
+        """Failed links of the owner (in any chat) and of groups and channels the owner is in: what went wrong, in a private
+        chat, like the site alerts (in addition to the usual reply), so that the owner can fix it or tell the others."""
+        if job.user_id == self.cfg.owner_id:
+            subject = "your download"
+        elif job.chat_type != Chat.PRIVATE and (title := await self._owner_chat_title(job.chat_id)):
+            where = html.escape(title)
+            if str(job.chat_id).startswith("-100"):  # supergroups and channels have links to their messages
+                where = f'<a href="https://t.me/c/{str(job.chat_id)[4:]}/{job.message_id}">{where}</a>'
+            who = ""
+            if job.user_id:  # not for channel posts
+                with suppress(TelegramError):
+                    who = html.escape((await self.bot.get_chat_member(job.chat_id, job.user_id)).user.full_name)
+                who = f' from <a href="tg://user?id={job.user_id}">{who or job.user_id}</a>'
+            subject = f"a download{who} in {where}"
+        else:
+            return
+        text = f"⚠️ <b>{html.escape(job.site)}</b>: {subject} {job.status} ({html.escape(job.error or '')}), job {job.id}\n{html.escape(job.url)}"
         for line in tries[-5:]:  # each is at most ~520 characters: the message stays under Telegram's 4096
             text += f"\n<code>{html.escape(line[-600:])}</code>"
         if unsent:
