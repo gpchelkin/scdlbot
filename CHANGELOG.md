@@ -5,6 +5,10 @@
 - When a link the owner (`TG_BOT_OWNER_CHAT_ID`) sent fails, or a link in a group or channel the owner is in, the owner
   also gets its error in a private chat, formatted like the site alerts: who sent it where, each try's route and
   yt-dlp's error. Everyone gets the usual reply too.
+- When yt-dlp fails without an error line (it crashed, was killed, or found nothing), the error has its exit code and
+  last lines, and the download is tried once more through another route, as when a site blocks one.
+- Bandcamp pages with nothing to play, even in a browser (an album without tracks, a track Bandcamp gives no audio
+  for), are "unavailable" instead of "something went wrong".
 - Links to sites that fix link previews in Telegram work as links to the original site: fxtwitter.com, fixupx.com,
   twittpr.com, vxtwitter.com and fixvx.com for Twitter, oginstagram.com, uuinstagram.com, kkinstagram.com and
   ddinstagram.com for Instagram, tnktok.com, tiktxk.com, tfxktok.com, kktiktok.com, tiktokez.com and vxtiktok.com

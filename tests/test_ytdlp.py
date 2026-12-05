@@ -31,6 +31,9 @@ from scdlbot.ytdlp import build_command, classify_error, command_for_logs, to_it
             "ERROR: [youtube] 1E3usks-vRs: Video unavailable. This content isn't available, try again later. Your account has been rate-limited by YouTube for up to an hour.",
             "blocked",
         ),
+        ("ERROR: [Bandcamp:album] travel: The page doesn't contain any tracks; please report this issue on  https://github.com/yt-dlp/yt-dlp/issues?q= ", "unavailable"),
+        ('ERROR: [Bandcamp] Extractor failed to obtain "id"; please report this issue on  https://github.com/yt-dlp/yt-dlp/issues?q= ', "unavailable"),
+        ('ERROR: [youtube] x: Extractor failed to obtain "id"; please report this issue', "failed"),  # only Bandcamp's means nothing to play
         ("ERROR: something else entirely", "failed"),
         ("WARNING: [youtube] Some formats are unavailable", "failed"),  # warnings don't count
     ],
@@ -119,6 +122,30 @@ async def test_errors_yt_dlp_gets_past_dont_fail_a_complete_download(monkeypatch
     playlist = DATA_BLOCKS_OUTPUT.replace('"title": "Track"', '"title": "Track", "playlist_index": 1, "playlist_count": 2')
     with pytest.raises(DownloadError):  # the second track didn't come
         await run_fake_ytdlp(monkeypatch, tmp_path, script=playlist, url="https://soundcloud.com/a/sets/b")
+
+
+# yt-dlp dies (or finds nothing) without an ERROR line: the error says how far it got, and it's unexplained
+SILENT_OUTPUT = r"""
+import sys
+print("[Bandcamp:album] Extracting URL: https://burial.bandcamp.com/album/shy-occult", file=sys.stderr)
+print("[Bandcamp:album] shy-occult: Downloading webpage", file=sys.stderr)
+sys.exit(int(sys.argv[2]))
+"""
+
+
+async def test_download_without_an_error_line_says_how_far_yt_dlp_got(monkeypatch, tmp_path):
+    from scdlbot.ytdlp import DownloadError
+
+    with pytest.raises(DownloadError) as error:
+        await run_fake_ytdlp(monkeypatch, tmp_path, exit_code=-9 % 256, script=SILENT_OUTPUT, url="https://burial.bandcamp.com/album/shy-occult")
+    assert (error.value.code, error.value.unexplained) == ("failed", True)
+    assert "exited with 247 and no error line" in str(error.value) and "shy-occult: Downloading webpage" in str(error.value)
+    with pytest.raises(DownloadError) as error:  # exit code 0, but nothing came
+        await run_fake_ytdlp(monkeypatch, tmp_path, exit_code=0, script=SILENT_OUTPUT)
+    assert error.value.unexplained
+    with pytest.raises(DownloadError) as error:  # an ERROR line explains it
+        await run_fake_ytdlp(monkeypatch, tmp_path, extra_error="ERROR: [Bandcamp] x: something new", script=SILENT_OUTPUT)
+    assert (error.value.code, error.value.unexplained) == ("failed", False)
 
 
 def test_to_item_authors_per_site():

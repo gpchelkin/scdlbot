@@ -264,6 +264,25 @@ async def test_blocked_download_is_tried_again_through_another_route(setup):
     assert results == {("fra1", "blocked"), ("fin1", None)}  # both tries count for the routes' health
 
 
+async def test_unexplained_failure_is_tried_again_through_another_route(setup):
+    cfg, db, bot, queue, run = setup
+    two_routes(queue)
+    queue.routes.turns["SoundCloud"] = 1  # fra1 is next
+    calls = []
+
+    async def download(url, kind, job_dir: Path, cfg, extra=(), photos=False, mp3=False, **options):
+        calls.append(extra[0])
+        if "--proxy" in extra:
+            raise DownloadError("failed", "yt-dlp exited with 1 and no error line, last: [soundcloud] b: Downloading webpage", unexplained=True)
+        async for info in fake_download(1)(url, kind, job_dir, cfg, extra):
+            yield info
+
+    job = await run(download, site="SoundCloud", url="https://soundcloud.com/a/b")
+    assert (job.status, job.route, calls) == ("done", "fin1", ["--proxy", "--source-address"])
+    job = await run(fake_download(0, error="failed"), site="SoundCloud", url="https://soundcloud.com/a/b")
+    assert (job.status, job.error) == ("failed", "failed")  # an ERROR line yt-dlp gave: not tried again
+
+
 async def test_other_errors_and_partly_sent_jobs_are_not_tried_again(setup):
     cfg, db, bot, queue, run = setup
     two_routes(queue)

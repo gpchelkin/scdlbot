@@ -194,7 +194,7 @@ class JobQueue:
         self, job: Job, job_dir: Path, sender: Sender, route: Route, login_only: bool = False, tries: list[str] | None = None,
     ) -> int | None:  # fmt: skip
         """Download through the job's route. If it fails before anything was sent, try once more:
-        through another route of the site if the site blocked it or it couldn't connect,
+        through another route of the site if the site blocked it, it couldn't connect, or yt-dlp failed without saying why,
         and through one of the site's when_needed accounts if the site wants a login,
         and through the same route without its account's cookies if the site gave the account nothing to download.
         A video without sound is tried through every other route of the site, until one gets the sound.
@@ -214,7 +214,7 @@ class JobQueue:
                 if sender.sent or sender.failed or sender.album:
                     raise
                 other = None
-                if exc.code in RETRY_ERRORS and not tried_other:
+                if (exc.code in RETRY_ERRORS or exc.unexplained) and not tried_other:
                     tried_other = True
                     other = self.routes.pick_login(job.site, avoid=route.name) if login_only else self.routes.pick(job.site, avoid=route.name)
                 elif exc.code in LOGIN_ERRORS and not tried_login:

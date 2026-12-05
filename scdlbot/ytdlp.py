@@ -90,15 +90,33 @@ ERRORS = (
     ("login", ("sign in to", "login required", "--cookies", "requires authentication", "private video", "unable to extract user id")),
     # Nothing to download but DRM formats or preview images: YouTube does this to logged-in clients for some videos (see jobs):
     ("formats", ("requested format is not available",)),
-    ("unavailable", ("unavailable", "isn't available", "has been removed", "http error 404", "does not exist", "not found", "no video formats")),
+    # Bandcamp pages with nothing to play, even in a browser (2026-12): an album page without tracks (physical-only
+    # releases), a track page whose track data is null:
+    (
+        "unavailable",
+        (
+            "unavailable",
+            "isn't available",
+            "has been removed",
+            "http error 404",
+            "does not exist",
+            "not found",
+            "no video formats",
+            "the page doesn't contain any tracks",
+            '[bandcamp] extractor failed to obtain "id"',
+        ),
+    ),
     ("unsupported", ("unsupported url",)),
 )
 
 
 class DownloadError(Exception):
-    def __init__(self, code: str, details: str = ""):
+    """unexplained: yt-dlp gave no error line (it crashed, was killed, or found nothing), so it may well work through another route."""
+
+    def __init__(self, code: str, details: str = "", unexplained: bool = False):
         super().__init__(f"{code}: {details}" if details else code)
         self.code = code
+        self.unexplained = unexplained
 
 
 def classify_error(lines: list[str]) -> str:
@@ -254,7 +272,12 @@ async def download(
         # yt-dlp reports some errors it then gets past, e.g. "Did not get any data blocks" for an HLS fragment it downloads again
         log.info("yt-dlp reported errors, but every file arrived: %s", "; ".join(errors)[-500:])
     elif failed or not count:
-        raise DownloadError(classify_error(errors or list(tail)), "; ".join(errors)[-500:])
+        error = classify_error(errors or list(tail))
+        if errors:
+            raise DownloadError(error, "; ".join(errors)[-500:])
+        # No error line: yt-dlp's last lines say how far it got
+        last = "; ".join(line for line in list(tail)[-3:] if line)[-400:] or "no output"
+        raise DownloadError(error, f"yt-dlp exited with {code} and no error line, last: {last}", unexplained=error == "failed")
 
 
 def to_item(info: dict, kind: str, site: str | None = None) -> Item:
