@@ -278,6 +278,7 @@ The name tells where it started: **scdl**bot was a [SoundCloud](https://soundclo
 In 2026 the bot was rewritten from scratch, and yt-dlp now does all the downloading.
 
 Many thanks to the authors of scdl, bandcamp-dl, youtube-dl and yt-dlp: this bot wouldn't exist without them.
+The people who helped build scdlbot itself are in [AUTHORS.md](AUTHORS.md).
 
 ## Disclaimer
 
