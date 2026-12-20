@@ -45,6 +45,7 @@ ERRORS = {
     "login": "<b>Sorry</b>, the website wants me to log in to download this.",
     "blocked": "<b>Sorry</b>, the website is limiting my downloads right now. Please try again later.",
     "network": "<b>Sorry</b>, I couldn't connect to the website. Please try again later.",
+    "stalled": "<b>Sorry</b>, the website's server isn't answering me. Please try again later.",
     "unavailable": "<b>Sorry</b>, this link is unavailable: it may be private, deleted or never existed.",
     "formats": "<b>Sorry</b>, the website didn't offer this in any format I can download.",
     "unsupported": "<b>Sorry</b>, I can't download from this link, see /help for supported sites.",

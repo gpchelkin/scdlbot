@@ -556,3 +556,212 @@ async def test_the_owner_gets_the_errors_of_groups_and_channels_they_are_in(setu
         bot.calls.clear()
         await run(failing, chat_id=chat_id, **links | {"chat_type": "private" if chat_id == 5 else "supergroup"})
         assert bot.names() == ["send_message", "delete_message"]
+
+
+# Files already on Telegram
+
+VIDEO_URL = "https://youtu.be/jNQXAC9IVRw?si=AbC"
+
+
+class TelegramWithFiles(FakeBot):
+    """Gives every sent file an ID, and takes the IDs back, except those in refused: {ID: error}."""
+
+    def __init__(self):
+        super().__init__()
+        self.refused = {}
+
+    def __getattr__(self, name):
+        if name not in ("send_audio", "send_video"):
+            return super().__getattr__(name)
+
+        async def send(chat_id, file, **kwargs):
+            self.calls.append((name, (chat_id, file), kwargs))
+            if isinstance(file, str) and file in self.refused:
+                raise self.refused[file]
+            return SimpleNamespace(message_id=99, **{name.removeprefix("send_"): SimpleNamespace(file_id=f"ID{len(self.calls)}")})
+
+        return send
+
+
+@pytest.fixture
+def telegram(setup):
+    queue = setup[3]
+    queue.bot = TelegramWithFiles()
+    return queue.bot
+
+
+def counted(download):
+    async def counting(*args, **kwargs):
+        counting.calls += 1
+        async for info in download(*args, **kwargs):
+            yield info
+
+    counting.calls = 0
+    return counting
+
+
+async def test_a_link_sent_again_gets_the_file_already_on_telegram(setup, telegram):
+    cfg, db, bot, queue, run = setup
+    download = counted(fake_download(1))
+    first = await run(download, url=VIDEO_URL)
+    again = await run(download, url="https://www.youtube.com/watch?v=jNQXAC9IVRw&t=5", chat_id=6, message_id=20)
+    assert download.calls == 1
+    assert (first.status, again.status, again.items, again.route, again.bytes) == ("done", "done", 1, "reused", 0)
+    name, (chat_id, file), kwargs = telegram.calls[2]
+    assert (name, chat_id, file) == ("send_audio", 6, "ID1")
+    assert "got it from" in kwargs["caption"] and kwargs["reply_parameters"].message_id == 20
+    assert telegram.names() == ["send_audio", "delete_message"] * 2
+    assert len(queue.routes.attempts) == 1  # says nothing about the routes
+    await run(download, url=VIDEO_URL, kind="video")
+    await run(download, url=VIDEO_URL, mp3=True)
+    assert download.calls == 3  # other settings, other files
+
+
+async def test_what_is_not_saved(setup, telegram):
+    cfg, db, bot, queue, run = setup
+    await run(fake_download(2), site="SoundCloud", url="https://soundcloud.com/a/sets/b")
+    await run(fake_download(1, playlist_count=1), site="SoundCloud", url="https://soundcloud.com/a/likes")  # a list of one, for now
+    await run(fake_download(1, error="unavailable"), url=VIDEO_URL)  # partial
+    await run(fake_download(1), site="Bandcamp", url="https://a.bandcamp.com/track/b")
+    assert await db._all("SELECT key FROM files") == []
+    cfg_off = Config(dl_dir=cfg.dl_dir, reuse_files_days=0)
+    queue.cfg = cfg_off
+    await run(fake_download(1), url=VIDEO_URL)
+    assert await db._all("SELECT key FROM files") == []
+
+
+async def test_a_file_telegram_doesnt_take_any_more_is_downloaded(setup, telegram):
+    from telegram.error import BadRequest, Forbidden
+
+    cfg, db, bot, queue, run = setup
+    download = counted(fake_download(1))
+    await run(download, url=VIDEO_URL)
+    telegram.refused["ID1"] = BadRequest("Wrong remote file identifier specified: can't unserialize it")
+    job = await run(download, url=VIDEO_URL)
+    assert (job.status, job.items, download.calls) == ("done", 1, 2) and job.route != "reused"
+    ((file_id,),) = await db._all("SELECT file_id FROM files")
+    assert file_id not in ("ID1", None)
+    telegram.refused[file_id] = BadRequest("Not enough rights to send audios to the chat")
+    job = await run(download, url=VIDEO_URL)  # the chat's fault, not the file's
+    assert (job.status, job.error, download.calls) == ("failed", "send", 2)
+    telegram.refused[file_id] = Forbidden("bot was blocked by the user")
+    job = await run(download, url=VIDEO_URL)
+    assert (job.status, job.error, download.calls) == ("cancelled", "forbidden", 2)
+
+
+async def test_jobs_with_a_saved_file_dont_wait_behind_downloads(setup, telegram):
+    from telegram.error import BadRequest
+
+    cfg, db, bot, queue, run = setup
+    await run(fake_download(1), url=VIDEO_URL)
+
+    async def submit(url: str) -> Job:
+        job = await db.add_job(Job(5, "private", 7, 10, url, "YouTube", "audio", True, "queued"))
+        await queue.submit(job)
+        return job
+
+    await submit(VIDEO_URL)
+    await submit("https://youtu.be/aaaaaaaaaaa")
+    assert (queue.queues["main"].qsize(), queue.queues["youtube"].qsize()) == (1, 1)
+    telegram.refused["ID1"] = BadRequest("Wrong file identifier")
+    job = queue.queues["main"].get_nowait()
+    await queue._run(job)  # it has to be downloaded after all: in YouTube's own pool
+    assert (queue.queues["main"].qsize(), queue.queues["youtube"].qsize(), job.status) == (0, 2, "queued")
+    assert not queue.quick
+
+
+async def test_a_saved_short_goes_out_as_video(setup, telegram):
+    cfg, db, bot, queue, run = setup
+
+    async def download(url, kind, job_dir: Path, cfg, extra=(), photos=False, mp3=False, **options):
+        path = job_dir / f"short.{kind}"
+        path.write_bytes(b"x" * 100)
+        yield {"filepath": str(path), "title": "Short", "duration": 20, "media_type": "short", "vcodec": "avc1", "acodec": "mp4a", "width": 1, "height": 2}
+
+    await run(download, url=VIDEO_URL)
+    job = await run(fake_download(0, error="failed"), url=VIDEO_URL)
+    assert (job.status, job.kind, job.kinds) == ("done", "video", '{"short": 1}')
+
+
+# Albums, stalled servers and limited accounts
+
+
+async def test_audio_goes_in_its_own_album(setup):
+    """A TikTok user's page: videos, and posts that only have sound. Telegram refuses them in one album."""
+    cfg, db, bot, queue, run = setup
+
+    async def download(url, kind, job_dir: Path, cfg, extra=(), photos=False, mp3=False, **options):
+        for n, vcodec in enumerate(("avc1", "none", "avc1", "none"), start=1):
+            path = job_dir / f"{n}.mp4"
+            path.write_bytes(b"x" * 100)
+            yield {"filepath": str(path), "vcodec": vcodec, "acodec": "mp4a", "width": 1, "height": 2, "duration": 3, "playlist_index": n, "playlist_count": 4}
+
+    job = await run(download, site="TikTok", url="https://www.tiktok.com/@user", kind="video")
+    assert (job.status, job.items, job.kinds) == ("done", 4, '{"video": 2, "audio": 2}')
+    albums = [args[1] for name, args, _ in bot.calls if name == "send_media_group"]
+    assert [[type(m).__name__ for m in album] for album in albums] == [["InputMediaVideo"] * 2, ["InputMediaAudio"] * 2]
+    assert "got it from" in albums[0][0].caption and "got it from" not in albums[1][0].caption
+
+
+async def test_a_download_from_a_silent_server_gets_a_new_link_once(setup):
+    cfg, db, bot, queue, run = setup
+    calls = []
+
+    async def download(url, kind, job_dir: Path, cfg, extra=(), photos=False, mp3=False, **options):
+        calls.append(url)
+        if len(calls) == 1:
+            raise DownloadError("stalled", "ERROR: video servers a and b don't answer")
+        async for info in fake_download(1)(url, kind, job_dir, cfg, extra):
+            yield info
+
+    job = await run(download)  # YouTube has one route here: the same one again
+    assert (job.status, len(calls)) == ("done", 2)
+    job = await run(fake_download(0, error="stalled"))
+    assert (job.status, job.error) == ("failed", "stalled")
+    assert "isn't answering" in bot.calls[-2][1][1]
+
+
+def with_youtube_account(queue: JobQueue, tmp_path: Path) -> None:
+    from scdlbot.routes import Account, Route
+    from scdlbot.ytdlp import Cookies
+
+    cookies = tmp_path / "youtube-cookies.txt"
+    cookies.write_text("# Netscape HTTP Cookie File\n")
+    account = Account("firefox", "che1", Cookies(str(cookies), cookies), always=("YouTube",))
+    queue.routes.update([Route("che1", proxy="http://127.0.0.1:3187")], {}, [account])
+
+
+async def test_a_job_refused_by_the_limited_account_is_tried_once_more_later(setup, tmp_path):
+    cfg, db, bot, queue, run = setup
+    with_youtube_account(queue, tmp_path)
+    job = await run(fake_download(0, error="blocked"))
+    assert job.status == "queued" and bot.calls == []  # back in the queue, nobody is told anything yet
+    assert queue.queues["youtube"].get_nowait() is job
+    await queue._run(job)
+    assert (job.status, job.error) == ("failed", "blocked") and queue.queues["youtube"].empty()
+    assert bot.names() == ["send_message", "delete_message"] and not queue.tried_later
+
+
+async def test_anonymous_downloads_that_are_blocked_fail_right_away(setup):
+    cfg, db, bot, queue, run = setup
+    job = await run(fake_download(0, error="blocked"))
+    assert (job.status, job.error) == ("failed", "blocked") and queue.size() == 0
+
+
+async def test_downloads_wait_while_the_account_is_paused(setup, tmp_path, monkeypatch):
+    import time
+
+    cfg, db, bot, queue, run = setup
+    with_youtube_account(queue, tmp_path)
+    limit = queue.routes.limits[("YouTube", "che1")]
+    limit.until = time.time() + 0.3
+    started = time.monotonic()
+    job = await run(fake_download(1))
+    assert job.status == "done" and time.monotonic() - started >= 0.25
+    limit.until = time.time() + 600
+    monkeypatch.setattr(jobs_module, "PAUSE_PATIENCE", -1)  # as if it had waited long enough
+    download = counted(fake_download(1))
+    job = await run(download)
+    assert (job.status, job.error, job.route, download.calls) == ("failed", "blocked", "che1", 0)
+    job = await run(download, site="SoundCloud", url="https://soundcloud.com/a/b")
+    assert job.status == "done"  # other sites don't wait

@@ -31,14 +31,16 @@ update → handlers.py (parse links, save a job row, enqueue, reply "wait a bit"
 ```
 
 - Handlers never wait for downloads, so the bot stays responsive under any load.
-- Downloads run as `python -m yt_dlp …` processes: each gets killed with all its children on timeout,
-  and the exact command is logged, so you can reproduce any failure in a shell.
+- Downloads run as `python -m scdlbot.ytdlp_run …` processes (yt-dlp, plus YouTube's backup video servers): each gets
+  killed with all its children on timeout, and the exact command is logged, so you can reproduce any failure in a shell.
 - SQLite ([`db.py`](https://github.com/gpchelkin/scdlbot/blob/master/scdlbot/db.py)) keeps chat settings, the job queue (jobs resume after a restart) and stats.
 - Audio stays in its original m4a or mp3 when possible (no re-encoding); anything else becomes mp3.
 - Video is h264 in mp4: up to 720p for short videos (TikTok, reels, Shorts), 480p for the rest (YouTube, ~4 MB a minute).
   Videos without h264 are re-encoded up to 30 minutes long (`MAX_REENCODE_DURATION`); longer ones are sent as they are.
 - YouTube downloads have their own small worker pool (`YOUTUBE_WORKERS`): each runs deno (~250 MB) to solve
   YouTube's JS challenges, so their number is limited without making other sites wait behind them.
+- A YouTube or SoundCloud link sent again gets the file that's already on Telegram, without a download, for
+  `REUSE_FILES_DAYS` (14) after the first one: single tracks and videos with the same settings, not playlists.
 
 | Module | What it does |
 |---|---|
@@ -47,6 +49,7 @@ update → handlers.py (parse links, save a job row, enqueue, reply "wait a bit"
 | [`handlers.py`](https://github.com/gpchelkin/scdlbot/blob/master/scdlbot/handlers.py) | Telegram commands, messages and buttons |
 | [`jobs.py`](https://github.com/gpchelkin/scdlbot/blob/master/scdlbot/jobs.py) | job queue, workers and the download → send pipeline |
 | [`ytdlp.py`](https://github.com/gpchelkin/scdlbot/blob/master/scdlbot/ytdlp.py) | yt-dlp command line, output parsing, error codes, cookies |
+| [`ytdlp_run.py`](https://github.com/gpchelkin/scdlbot/blob/master/scdlbot/ytdlp_run.py) | yt-dlp that switches to YouTube's backup video server when the first one doesn't answer |
 | [`routes.py`](https://github.com/gpchelkin/scdlbot/blob/master/scdlbot/routes.py) | routes (proxies, source IPs, cookies): which job goes where, retries, leaving out blocked routes |
 | [`media.py`](https://github.com/gpchelkin/scdlbot/blob/master/scdlbot/media.py) | ffmpeg / ffprobe |
 | [`sender.py`](https://github.com/gpchelkin/scdlbot/blob/master/scdlbot/sender.py) | uploads to Telegram, captions, albums |
@@ -104,6 +107,7 @@ How a download goes, in the order the bot decides:
    | The site blocked the route (bot check, HTTP 403/429), or it couldn't connect | another route of the site |
    | The site wants a login, or the post is age- or audience-restricted | one of the site's `when_needed` accounts |
    | An `always` account got only DRM formats (YouTube does this for some videos) | the same route, anonymous |
+   | The server with the file doesn't answer (for YouTube, its backup server neither) | a new link to the file, through another route if there is one |
    | The video came without sound (music muted in that country) | the site's other routes, until one has the sound (else it goes out with a note) |
 
 5. **Leaving out:** a route that a site keeps blocking is left out for that site for `ROUTE_EXCLUSION` seconds (2 hours);
@@ -111,14 +115,20 @@ How a download goes, in the order the bot decides:
    probably logged out: it's left out for a day, or until a reload (with new cookies). The owner is told each time, and
    also about an account whose cookies file doesn't exist.
 
+6. **Pausing an `always` account:** YouTube limits accounts in waves ("confirm you're not a bot", "rate-limited"), with
+   refusals mixed with good downloads. After 5 refusals in a row the site's downloads through the account wait 3 minutes,
+   then twice as long each time it's refused again, up to 15. A refused job goes back to the queue once before it fails,
+   and jobs older than 30 minutes fail instead of waiting. A reload ends the pause.
+
 - `scdlbot fetch --route NAME URL` downloads through one route (with the site's `always` account there, if any), and
   `--account NAME` through an account, as a download that needs a login does.
 - [`tools/instagram_cookies.py`](https://github.com/gpchelkin/scdlbot/blob/master/tools/instagram_cookies.py) turns Instagram accounts bought "with cookies" into cookies.txt files.
   [`tools/serve_firefox_cookies.py`](https://github.com/gpchelkin/scdlbot/blob/master/tools/serve_firefox_cookies.py) serves the cookies of a Firefox
   that runs on another server, for `cookies = "firefox:PROFILE_DIR:URL"`.
 - Metrics: `scdlbot_route_attempts_total{site,route,result}`, `scdlbot_route_retries_total`, `scdlbot_route_up{site,route}`,
+  `scdlbot_account_pauses_total{site,route}`,
   and a `route` label on `scdlbot_jobs_total` and `scdlbot_download_errors_total`. An account's own downloads (those
-  that need a login) have the account's name as `route`.
+  that need a login) have the account's name as `route`, and jobs that got a file already on Telegram have `reused`.
 
 Source links: every sent file's caption starts with an invisible link to where it came from (`HIDDEN_SOURCE_LINKS`),
 in the format Telegram asked big downloader bots to use in February 2026

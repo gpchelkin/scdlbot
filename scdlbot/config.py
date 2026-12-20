@@ -97,6 +97,7 @@ class Config:
     loglevel: str = "INFO"
     sentry_dsn: str = ""
     jobs_retention_days: int = 90
+    reuse_files_days: int = 14  # send a file again by its Telegram ID instead of downloading it, for this long; 0: never
     # Tell the owner when a site starts failing (logged out, IP blocked...): at least this many downloads
     # in the window, and at least this share of them failed for reasons that aren't the link's fault:
     alert_window: int = 1800
@@ -162,6 +163,7 @@ class Config:
             loglevel=_str("LOGLEVEL", "INFO").upper(),
             sentry_dsn=_str("SENTRY_DSN"),
             jobs_retention_days=_int("JOBS_RETENTION_DAYS", 90),
+            reuse_files_days=_int("REUSE_FILES_DAYS", 14),
             alert_window=_int("ALERT_WINDOW", 1800),
             alert_min_jobs=_int("ALERT_MIN_JOBS", 20),
             alert_failure_ratio=_float("ALERT_FAILURE_RATIO", 0.2),

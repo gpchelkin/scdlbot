@@ -39,6 +39,7 @@ class Item:
     part: tuple[int, int] | None = None  # (number, total) when split
     short: bool = False  # a YouTube Short (yt-dlp's media_type), for metrics
     silent: bool = False  # a video that came without sound from every route (the site muted it)
+    file_id: str | None = None  # Telegram's ID of a file sent before: there's no file at path then
 
     @property
     def size(self) -> int:

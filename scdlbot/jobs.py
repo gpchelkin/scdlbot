@@ -12,7 +12,7 @@ import time
 from collections import Counter
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager, aclosing, suppress
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import httpx
@@ -23,10 +23,10 @@ from telegram.error import Forbidden, TelegramError
 from scdlbot import observe, texts, twitter
 from scdlbot.config import Config
 from scdlbot.db import DB, Job
-from scdlbot.links import AUDIO, PHOTO, SITES, VIDEO, classify, needs_login, site_by_name
-from scdlbot.media import ensure_h264, ensure_jpeg, fill_video_info, has_audio, split
+from scdlbot.links import AUDIO, PHOTO, SITES, VIDEO, classify, file_key, needs_login, site_by_name
+from scdlbot.media import Item, ensure_h264, ensure_jpeg, fill_video_info, has_audio, split
 from scdlbot.routes import LOGIN_ERRORS, RETRY_ERRORS, Route, RoutePool, site_label
-from scdlbot.sender import Sender
+from scdlbot.sender import DESCRIPTION_LIMIT, Sender
 from scdlbot.ytdlp import SHORT_VIDEO_HEIGHT, DownloadError, download, to_item, video_height
 
 log = logging.getLogger(__name__)
@@ -34,6 +34,10 @@ log = logging.getLogger(__name__)
 POOLS = {site.name: site.pool for site in SITES}
 NO_PREVIEW = LinkPreviewOptions(is_disabled=True)
 RESUME_MAX_AGE = 3600  # after a restart, re-run queued jobs younger than this
+REUSED = "reused"  # the "route" of jobs whose file was already on Telegram
+PAUSE_PATIENCE = 1800  # jobs older than this don't wait for a paused account any longer: they fail as "blocked"
+# What's kept of a sent file for the captions of the next jobs that get it:
+SAVED_FIELDS = ("kind", "title", "performer", "duration", "author_name", "author_handle", "author_url", "source_url", "description", "short")
 OWNER_CHATS_TTL = 3600  # how long whether the owner is in a chat is remembered
 
 
@@ -60,6 +64,8 @@ class JobQueue:
         self.last_progress = time.monotonic()
         self.workers: list[asyncio.Task] = []
         self.last_errors: dict[str, str] = {}  # site: the latest download error, for owner alerts
+        self.quick: set[int] = set()  # jobs in the main queue, although it's not their pool, because their file is on Telegram
+        self.tried_later: set[int] = set()  # jobs that went back to the queue once because the site limited the account
         self.owner_chats: dict[int, tuple[float, str | None]] = {}  # chat: (when checked, its title if the owner is in it)
 
     def size(self) -> int:
@@ -87,10 +93,18 @@ class JobQueue:
         pool = pool_for(site)
         return self.queues[pool].qsize() + 1 if self.busy[pool] >= self.pools[pool] else 0
 
-    def put(self, job: Job) -> None:
+    def put(self, job: Job, pool: str | None = None) -> None:
         self.active[job.owner] += 1
-        self.queues[pool_for(job.site)].put_nowait(job)
+        self.queues[pool or pool_for(job.site)].put_nowait(job)
         self._update_gauges()
+
+    async def submit(self, job: Job) -> None:
+        """A new job. If its file is on Telegram already, it doesn't wait behind its pool's downloads."""
+        if pool_for(job.site) != "main" and (await self._saved(job))[1]:
+            self.quick.add(job.id)
+            self.put(job, "main")
+        else:
+            self.put(job)
 
     # Lifecycle
 
@@ -136,10 +150,80 @@ class JobQueue:
                     del self.active[job.owner]
                 self.last_progress = time.monotonic()
 
+    # Files already on Telegram
+
+    async def _saved(self, job: Job) -> tuple[str | None, Item | None]:
+        """What identifies the job's file (None if it can't be reused), and that file if it was sent before."""
+        key = file_key(job.url, job.site, job.kind, bool(job.mp3)) if self.cfg.reuse_files_days > 0 else None
+        if not key or not (saved := await self.db.file(key, self.cfg.reuse_files_days)):
+            return key, None
+        file_id, item = saved
+        return key, Item(Path(), file_id=file_id, **json.loads(item))
+
+    async def _save(self, key: str | None, job: Job, sender: Sender) -> None:
+        """Remember the file of a job that sent just one: not playlists (they change), split files or muted videos."""
+        item = sender.last
+        if not key or job.status != "done" or sender.sent != 1 or not item or item.playlist_index is not None or item.part or item.silent:
+            return
+        values = {name: value for name, value in asdict(item).items() if name in SAVED_FIELDS and value}
+        if "description" in values:  # only captions of videos have it
+            values["description"] = values["description"].strip()[:DESCRIPTION_LIMIT]
+            if item.kind == AUDIO:
+                del values["description"]
+        await self.db.save_file(key, item.file_id, json.dumps(values, ensure_ascii=False))
+
+    async def _reuse(self, job: Job, started: float) -> tuple[str | None, bool]:
+        """Send the job's file again if it's on Telegram already. Returns its key, and whether the job is finished."""
+        key, item = await self._saved(job)
+        if not item:
+            return key, False
+        job.route = REUSED
+        await self.db.start_job(job)
+        sender, error = Sender(self.bot, self.cfg, job), None
+        try:
+            if not await sender.send_saved(item):
+                await self.db.forget_file(key)
+                job.route = None
+                return key, False
+        except Forbidden as exc:
+            error = await self._forbidden(job, exc)
+        if item.short:
+            job.kind = VIDEO  # as when it was downloaded, see _download
+        await self._finish(job, sender, error, started)
+        return key, True
+
+    async def _forbidden(self, job: Job, exc: Forbidden) -> str:
+        log.info("Job %s: bot can't write to chat %s: %s", job.id, job.chat_id, exc)
+        await self.db.chat_left(job.chat_id)
+        return "forbidden"
+
+    async def _wait_out_pause(self, job: Job) -> bool:
+        """Wait while the site's account is paused (RoutePool.note_limit). False if the job has waited long enough."""
+        while left := self.routes.pause_left(job.site):
+            if time.time() - job.created_at > PAUSE_PATIENCE:
+                return False
+            self.last_progress = time.monotonic()
+            await asyncio.sleep(min(left, 30))  # a reload ends pauses
+        return True
+
     async def _run(self, job: Job) -> None:
         started = time.monotonic()
-        observe.QUEUE_WAIT_SECONDS.observe(max(0, time.time() - job.created_at))
+        key, finished = await self._reuse(job, started)
+        if finished:
+            self.quick.discard(job.id)
+            return
+        if job.id in self.quick:  # Telegram didn't take the file's ID, so it has to be downloaded: in its own pool
+            self.quick.discard(job.id)
+            await self.db.requeue(job)
+            self.put(job)
+            return
         login_only = needs_login(job.url, job.site)
+        if not login_only and not await self._wait_out_pause(job):
+            job.route = self.routes.pick(job.site).name
+            await self._finish(job, Sender(self.bot, self.cfg, job), "blocked", started)
+            return
+        started = time.monotonic()
+        observe.QUEUE_WAIT_SECONDS.observe(max(0, time.time() - job.created_at))
         route = (login_only and self.routes.pick_login(job.site)) or self.routes.pick(job.site)
         job.route = route.name
         await self.db.start_job(job)
@@ -147,7 +231,7 @@ class JobQueue:
         job_dir = self.cfg.dl_dir / str(job.id)
         job_dir.mkdir(parents=True, exist_ok=True)
         sender = Sender(self.bot, self.cfg, job)
-        error, total = None, None
+        error, total, try_later = None, None, False
         tries: list[str] = []  # each failed try: its route and error, for the owner's own jobs
         try:
             try:
@@ -155,6 +239,7 @@ class JobQueue:
                     total = await self._download_through(job, job_dir, sender, route, login_only, tries)
             except DownloadError as exc:
                 error = exc.code
+                try_later = exc.try_later and job.id not in self.tried_later
                 self.last_errors[job.site] = str(exc)
                 log.info("Job %s: %s", job.id, exc)
             except TimeoutError:
@@ -163,12 +248,22 @@ class JobQueue:
                 tries.append(f"{job.route}: timeout: the job took over {self.cfg.job_timeout}s")
             await sender.flush()  # send what we've got, even after an error
         except Forbidden as exc:
-            log.info("Job %s: bot can't write to chat %s: %s", job.id, job.chat_id, exc)
-            await self.db.chat_left(job.chat_id)
-            error = "forbidden"
+            error = await self._forbidden(job, exc)
         finally:
             shutil.rmtree(job_dir, ignore_errors=True)
 
+        if try_later:
+            log.info("Job %s goes back to the queue, to try once more later", job.id)
+            self.tried_later.add(job.id)
+            await self.db.requeue(job)
+            self.put(job)
+            return
+        await self._finish(job, sender, error, started, total, tries)
+        await self._save(key, job, sender)
+
+    async def _finish(self, job: Job, sender: Sender, error: str | None, started: float, total: int | None = None, tries: list[str] | None = None) -> None:
+        """Save and report how a job went."""
+        self.tried_later.discard(job.id)
         if error == "forbidden":
             job.status = "cancelled"
         elif sender.sent:
@@ -188,19 +283,21 @@ class JobQueue:
             await self._report(job, total)
             await self._delete_wait_message(job)
             if job.error and self.cfg.owner_id:
-                await self._report_to_owner(job, tries, sender.failed)
+                await self._report_to_owner(job, tries or [], sender.failed)
 
     async def _download_through(
         self, job: Job, job_dir: Path, sender: Sender, route: Route, login_only: bool = False, tries: list[str] | None = None,
     ) -> int | None:  # fmt: skip
         """Download through the job's route. If it fails before anything was sent, try once more:
         through another route of the site if the site blocked it, it couldn't connect, or yt-dlp failed without saying why,
+        and with a new link to the file if its server doesn't answer, through another route if there is one,
         and through one of the site's when_needed accounts if the site wants a login,
         and through the same route without its account's cookies if the site gave the account nothing to download.
         A video without sound is tried through every other route of the site, until one gets the sound.
         Links only for logged-in users (login_only) start on a when_needed account and stay on those.
+        If the site refuses its always account and there's nothing else to try, the job may try again later (try_later).
         Every failed try is added to tries, as its route and error."""
-        tried_other = tried_login = tried_anonymous = False
+        tried_other = tried_login = tried_anonymous = tried_new_link = False
         silent: set[str] = set()  # routes the video came without sound through
         while True:
             try:
@@ -209,6 +306,7 @@ class JobQueue:
                 total = await self._download(job, job_dir, sender, route, allow_silent=last_try)
             except DownloadError as exc:
                 self.routes.record(job.site, route.name, exc.code, str(exc))
+                self.routes.note_limit(job.site, route, exc.code)
                 if tries is not None:
                     tries.append(f"{route.describe()}: {exc}")
                 if sender.sent or sender.failed or sender.album:
@@ -222,6 +320,9 @@ class JobQueue:
                     other = self.routes.pick_login(job.site, avoid=route.name)
                 if other and other.name == route.name:
                     other = None
+                if exc.code == "stalled" and not tried_new_link:  # a new link may lead to other servers
+                    tried_new_link = True
+                    other = route if login_only or tried_login else self.routes.pick(job.site, avoid=route.name)
                 if exc.code == "formats" and route.cookies and not tried_anonymous:
                     # YouTube gives logged-in clients only DRM formats of some videos (2026-11), anonymous ones get them all
                     tried_anonymous = True
@@ -230,6 +331,7 @@ class JobQueue:
                     silent.add(route.name)
                     other = self.routes.untried(job.site, silent, login_only or tried_login)
                 if not other:
+                    exc.try_later = exc.code == "blocked" and bool(route.account) and not route.via
                     raise
                 log.info("Job %s: %s via %s, trying again via %s", job.id, exc.code, route.describe(), other.describe())
                 observe.ROUTE_RETRIES.labels(site_label(job.site), route.name, exc.code).inc()
@@ -239,6 +341,7 @@ class JobQueue:
                 job.route = route.name
             else:
                 self.routes.record(job.site, route.name, None)
+                self.routes.note_limit(job.site, route, None)
                 return total
 
     async def _download(self, job: Job, job_dir: Path, sender: Sender, route: Route, height: int | None = None, allow_silent: bool = True) -> int | None:

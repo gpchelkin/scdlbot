@@ -49,6 +49,11 @@ LOGIN_ERRORS = frozenset({"login", "restricted"})
 LOGIN_STREAK = 8
 LOGIN_STREAK_ERRORS = LOGIN_ERRORS | ROUTE_ERRORS | {"failed"}
 LOGIN_EXCLUSION = 24 * 3600
+# A site limits an always account (YouTube: "Sign in to confirm you're not a bot", "Your account has been rate-limited") in
+# waves: refusals come mixed with good downloads, with streaks of a minute or so (2026-12). After this many refusals in a
+# row its downloads wait PAUSE seconds, and twice as long each time the first one after a pause is refused too, up to PAUSE_MAX:
+PAUSE_STREAK = 5
+PAUSE, PAUSE_MAX = 180, 900
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,31}")
 PROXY_SCHEMES = ("http", "https", "socks4", "socks4a", "socks5", "socks5h")
 
@@ -111,6 +116,15 @@ class Account:
         uses = [f"always {', '.join('every site' if site == EVERY_SITE else site for site in self.always)}" if self.always else ""]
         uses.append(f"when needed {', '.join(self.when_needed)}" if self.when_needed else "")
         return f"{self.name} via {self.route} ({'; '.join(use for use in uses if use)})"
+
+
+@dataclass
+class Limit:
+    """How a site limits an always account: refusals in a row, and the pause it's on."""
+
+    streak: int = 0
+    pause: int = 0  # seconds of the last pause, 0 after a good download
+    until: float = 0
 
 
 def make_route(name: str, proxy: str | None, source_address: str | None) -> Route:
@@ -245,6 +259,7 @@ class RoutePool:
         self.attempts: deque[tuple[float, str, str, str | None]] = deque()  # (time, site, route or account, error code or None)
         self.last_errors: dict[tuple[str, str], str] = {}
         self.login_failures: Counter[tuple[str, str]] = Counter()  # (site, account): failures in a row
+        self.limits: dict[tuple[str, str], Limit] = defaultdict(Limit)  # (site, route) of always accounts
         self.update(routes, sites, accounts or [])
 
     def update(self, routes: list[Route], sites: dict[str, list[str]], accounts: list[Account] | None = None) -> None:
@@ -261,6 +276,7 @@ class RoutePool:
         # A reload is how new cookies come in, so accounts get another chance:
         self.exclusions = {key: until for key, until in self.exclusions.items() if key[1] in self.routes}
         self.login_failures.clear()
+        self.limits.clear()
         self.set_gauges()
 
     def cookies(self) -> list[Cookies]:
@@ -276,7 +292,33 @@ class RoutePool:
 
     def in_use(self, site: str, now: float | None = None) -> list[Route]:
         allowed = self.allowed(site)
-        return [route for route in allowed if not self.excluded(site, route.name, now)] or allowed  # fail-open
+        routes = [route for route in allowed if not self.excluded(site, route.name, now)] or allowed  # fail-open
+        return [route for route in routes if not self.paused(site, route.name, now)] or routes
+
+    def paused(self, site: str, name: str, now: float | None = None) -> float:
+        """Seconds left of the pause of the site's always account on a route."""
+        limit = self.limits.get((site, name))
+        return max(0, limit.until - (time.time() if now is None else now)) if limit else 0
+
+    def pause_left(self, site: str) -> float:
+        """Seconds until a route of the site can be used; 0 unless all of them are paused."""
+        return min(self.paused(site, route.name) for route in self.in_use(site))
+
+    def note_limit(self, site: str, route: Route, code: str | None) -> None:
+        """How a download through a site's always account went: too many refusals in a row pause it."""
+        if not route.account or route.via:
+            return
+        limit = self.limits[(site, route.name)]
+        if code is None:
+            limit.streak = limit.pause = 0
+        elif code == "blocked" and not self.paused(site, route.name):  # downloads that were running when the pause began don't count
+            limit.streak += 1
+            if limit.streak >= PAUSE_STREAK or limit.pause:
+                limit.pause = min(limit.pause * 2 or PAUSE, PAUSE_MAX)
+                limit.until = time.time() + limit.pause
+                limit.streak = 0
+                observe.ACCOUNT_PAUSES.labels(site_label(site), route.name).inc()
+                log.info("%s keeps limiting %s on %s: its downloads wait %d s", site, route.account, route.name, limit.pause)
 
     def for_site(self, site: str, route: Route) -> Route:
         """The route as the site's downloads use it: with the cookies of the account that always logs in to the site

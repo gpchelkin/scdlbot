@@ -6,7 +6,7 @@ import pytest
 
 from scdlbot import routes
 from scdlbot.config import Config
-from scdlbot.routes import Route, RoutePool, RoutesError, RouteWatch, from_env, parse
+from scdlbot.routes import Account, Route, RoutePool, RoutesError, RouteWatch, from_env, parse
 from scdlbot.ytdlp import Cookies
 
 SAMPLE = Path(__file__).parent.parent / "deploy" / "routes.sample.toml"
@@ -255,3 +255,40 @@ def test_account_that_keeps_failing_is_left_out_until_reload():
     assert routes.observe.ROUTE_UP.labels("Instagram", "ig1")._value.get() == 0
     pool.update(found, sites, accounts)  # reloaded with new cookies
     assert not pool.excluded("Instagram", "ig1")
+
+
+def test_always_account_is_paused_after_refusals_in_a_row(monkeypatch):
+    from scdlbot import routes
+    from scdlbot.routes import PAUSE, PAUSE_MAX, PAUSE_STREAK
+
+    now = 1_000_000.0
+    monkeypatch.setattr(routes, "time", type("Clock", (), {"time": staticmethod(lambda: now)}))
+    pool = RoutePool([Route("che1"), Route("fra2")], {"YouTube": ["che1"]}, [Account("firefox", "che1", Cookies("/c.txt", Path("/x")), always=("YouTube",))])
+    che1 = pool.pick("YouTube")
+    for _ in range(PAUSE_STREAK - 1):
+        pool.note_limit("YouTube", che1, "blocked")
+    pool.note_limit("YouTube", che1, None)  # a good download in between: refusals come mixed with those
+    pool.note_limit("YouTube", che1, "blocked")
+    assert pool.pause_left("YouTube") == 0
+    for _ in range(PAUSE_STREAK):
+        pool.note_limit("YouTube", che1, "blocked")
+    assert pool.pause_left("YouTube") == PAUSE
+    pool.note_limit("YouTube", che1, "blocked")  # was running when the pause began
+    assert pool.pause_left("YouTube") == PAUSE
+    assert pool.pause_left("SoundCloud") == 0  # only the account's site
+    for expected in (PAUSE * 2, PAUSE * 4, PAUSE_MAX, PAUSE_MAX):
+        now += pool.pause_left("YouTube")
+        assert pool.pause_left("YouTube") == 0
+        pool.note_limit("YouTube", che1, "blocked")
+        assert pool.pause_left("YouTube") == expected
+    pool.sites = {"YouTube": ["che1", "fra2"]}
+    assert pool.pause_left("YouTube") == 0 and {pool.pick("YouTube").name for _ in range(4)} == {"fra2"}  # another route takes over
+    pool.update(list(pool.routes.values()), {"YouTube": ["che1"]}, list(pool.accounts.values()))
+    assert pool.pause_left("YouTube") == 0  # new cookies, maybe
+
+
+def test_anonymous_routes_are_never_paused():
+    pool = RoutePool([Route("fin1")], {})
+    for _ in range(20):
+        pool.note_limit("SoundCloud", pool.pick("SoundCloud"), "blocked")
+    assert pool.pause_left("SoundCloud") == 0

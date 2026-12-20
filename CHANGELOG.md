@@ -2,13 +2,23 @@
 
 ## 1.1.0
 
+- YouTube's backup video servers: when the server a video's link leads to doesn't answer (or refuses), the download goes on
+  from the second one the link names, as in YouTube's own player, instead of failing after 4 minutes. If neither
+  answers, the bot gets a new link once. Downloads run as `python -m scdlbot.ytdlp_run` for that: yt-dlp with this one addition.
+- When YouTube keeps limiting its account, the account gets pauses of 3 to 15 minutes, and the links wait in the queue. A
+  refused download is tried once more later instead of failing (README: Routes).
+- A YouTube or SoundCloud link that someone sends again gets the file that's already on Telegram at once, without a download
+  (`REUSE_FILES_DAYS`, 14 by default; 0 turns it off). The new `files` table has no user or chat IDs.
+- Servers that don't answer have their own error, `stalled`, in replies, metrics and alerts.
+- Yandex Music links are treated as unsupported for now: every download failed.
+- Albums with both audio and videos (a TikTok user's page) are sent as two: Telegram refuses a mixed one.
 - When a link the owner (`TG_BOT_OWNER_CHAT_ID`) sent fails, or a link in a group or channel the owner is in, the owner
   also gets its error in a private chat, formatted like the site alerts: who sent it where, each try's route and
   yt-dlp's error. Everyone gets the usual reply too.
 - When yt-dlp fails without an error line (it crashed, was killed, or found nothing), the error has its exit code and
   last lines, and the download is tried once more through another route, as when a site blocks one.
-- Bandcamp pages with nothing to play, even in a browser (an album without tracks, a track Bandcamp gives no audio
-  for), are "unavailable" instead of "something went wrong".
+- Bandcamp pages with nothing to play, even in a browser (an album without tracks or with none to play, a track Bandcamp
+  gives no audio for), are "unavailable" instead of "something went wrong".
 - Links to sites that fix link previews in Telegram work as links to the original site: fxtwitter.com, fixupx.com,
   twittpr.com, vxtwitter.com and fixvx.com for Twitter, oginstagram.com, uuinstagram.com, kkinstagram.com and
   ddinstagram.com for Instagram, tnktok.com, tiktxk.com, tfxktok.com, kktiktok.com, tiktokez.com and vxtiktok.com

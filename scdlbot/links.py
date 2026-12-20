@@ -4,7 +4,7 @@ import logging
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 import httpx
 from telegram import Message, MessageEntity
@@ -42,6 +42,10 @@ class Site:
     login_only: Callable[[list[str]], bool] = lambda parts: False
     video: bool = False  # audio by default, but there's a video too: the ask modes offer 🎬 Video (see /settings)
     gifs: bool = False  # posts may have GIFs: videos without sound by design, not muted (see jobs)
+    # What identifies the one track or video behind a link, so that its file already on Telegram can be sent again (see
+    # jobs), or None. Links to playlists may have a key too: their files are never saved.
+    file_key: Callable[[str], str | None] = lambda url: None
+    off: bool = False  # doesn't work for now: links are treated like those of unsupported sites
 
 
 def _sc_path(parts: list[str]) -> bool:
@@ -88,18 +92,38 @@ def _tiktok_url(url: str, handle: str | None = None) -> str:
     return _without_query(url)
 
 
+def _sc_key(url: str) -> str | None:
+    # artist/track, or artist/track/s-SECRET for private links; the query only says where the link was copied
+    parts = urlsplit(url)
+    path = [part for part in parts.path.split("/") if part]
+    return "/".join(path) if len(path) >= 2 and parts.hostname != "api.soundcloud.com" else None
+
+
+def _yt_key(url: str) -> str | None:
+    parts = urlsplit(url)
+    path = [part for part in parts.path.split("/") if part]
+    prefix = ""
+    if _yt_shorts_path(path):
+        prefix, video = "shorts/", path[1]  # 720p, the same video behind other links is 480p
+    elif _yt_path(path):
+        video = parse_qs(parts.query).get("v", [""])[0]
+    else:  # youtu.be/ID
+        video = path[0] if len(path) == 1 else ""
+    return prefix + video if re.fullmatch(r"[\w-]{11}", video, re.ASCII) else None
+
+
 # Known sites. For each link the first row whose domain and path match wins, so keep shorteners above their main domain.
 # To support a new site, add a row; anything yt-dlp supports works with "Unknown sites" enabled anyway.
 SITES = (
     Site("SoundCloud", ("on.soundcloud.com",), shortener=True),
     Site("SoundCloud", ("api.soundcloud.com",)),
-    Site("SoundCloud", ("soundcloud.com",), path_ok=_sc_path),
+    Site("SoundCloud", ("soundcloud.com",), path_ok=_sc_path, file_key=_sc_key),
     Site("Bandcamp", ("bandcamp.com",), path_ok=lambda p: len(p) == 2),
-    Site("YouTube", ("youtu.be",), pool="youtube", video=True),
+    Site("YouTube", ("youtu.be",), pool="youtube", video=True, file_key=_yt_key),
     # Shorts are videos, like reels (shorts behind other YouTube links are re-downloaded as videos, see jobs):
     Site("YouTube", ("youtube.com",), kind=VIDEO, path_ok=_yt_shorts_path, pool="youtube"),
     Site("YouTube", ("youtube.com",), path_ok=_yt_path, pool="youtube", video=True),
-    Site("Yandex Music", ("music.yandex.ru", "music.yandex.com")),
+    Site("Yandex Music", ("music.yandex.ru", "music.yandex.com"), off=True),  # every download failed (2026-12)
     Site("TikTok", ("tiktok.com",), kind=VIDEO, author=Author("channel", "uploader", "https://www.tiktok.com/@{}"), clean_url=_tiktok_url),
     Site(
         "Instagram",
@@ -170,6 +194,12 @@ def clean_url(url: str, site: str, handle: str | None = None) -> str:
     return known.clean_url(url, handle) if known and known.clean_url else url
 
 
+def file_key(url: str, site: str, kind: str, mp3: bool) -> str | None:
+    """What identifies the file a link gives with these settings, None if it can't be sent again (see Site.file_key)."""
+    key = next((key for known in SITES if known.name == site and (key := known.file_key(url))), None)
+    return f"{site} {key} {'mp3' if mp3 and kind == AUDIO else kind}" if key else None
+
+
 @dataclass(frozen=True)
 class Link:
     url: str
@@ -211,7 +241,7 @@ def classify(url: str, cfg: Config, unknown_sites: bool) -> Link | None:
         return None
     sites = [site for site in SITES if any(_host_matches(host, d) for d in site.domains)]
     if site := next((site for site in sites if site.path_ok(path_parts)), None):
-        return Link(url, site.name, site.kind, site.shortener, site.video)
+        return None if site.off else Link(url, site.name, site.kind, site.shortener, site.video)
     if unknown_sites and not sites:  # a known site's rules apply even when unknown sites are allowed
         return Link(url, host, AUDIO, video=True)
     return None

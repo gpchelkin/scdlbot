@@ -139,3 +139,16 @@ async def test_always_mp3_setting_goes_to_jobs():
     (row,) = await db._all("SELECT mp3 FROM jobs WHERE id = ?", (job.id,))
     assert row[0] == 1
     await db.close()
+
+
+async def test_saved_files_expire():
+    db = await DB.open(":memory:")
+    await db.save_file("YouTube x audio", "ID1", "{}")
+    await db.save_file("YouTube x audio", "ID2", '{"title": "T"}')  # downloaded again: the newer one
+    assert await db.file("YouTube x audio", 14) == ("ID2", '{"title": "T"}')
+    assert await db.file("YouTube x video", 14) is None
+    await db._run("UPDATE files SET created_at = ?", (db_now() - 15 * 86400,))
+    assert await db.file("YouTube x audio", 14) is None
+    await db.prune(90, files_days=14)
+    assert await db._all("SELECT * FROM files") == []
+    await db.close()

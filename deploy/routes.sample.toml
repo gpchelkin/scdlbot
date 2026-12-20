@@ -22,8 +22,8 @@
 #                   such a download goes once more through one of the site's when_needed accounts, and links that
 #                   never work anonymously (Instagram stories) go straight to them. The account sees only those.
 #
-# [sites]: which routes each site's downloads use, as the bot names sites (SoundCloud, Bandcamp, YouTube, Yandex Music,
-# TikTok, Instagram, Twitter: SITES in scdlbot/links.py) or the domain of any other site, e.g. "mixcloud.com".
+# [sites]: which routes each site's downloads use, as the bot names sites (SoundCloud, Bandcamp, YouTube, TikTok,
+# Instagram, Twitter: SITES in scdlbot/links.py) or the domain of any other site, e.g. "mixcloud.com".
 # "default" is for every site not listed; without it, those sites use all routes.
 
 [[routes]]

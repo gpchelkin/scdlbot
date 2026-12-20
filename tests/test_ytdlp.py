@@ -34,6 +34,8 @@ from scdlbot.ytdlp import build_command, classify_error, command_for_logs, to_it
         ("ERROR: [Bandcamp:album] travel: The page doesn't contain any tracks; please report this issue on  https://github.com/yt-dlp/yt-dlp/issues?q= ", "unavailable"),
         ('ERROR: [Bandcamp] Extractor failed to obtain "id"; please report this issue on  https://github.com/yt-dlp/yt-dlp/issues?q= ', "unavailable"),
         ('ERROR: [youtube] x: Extractor failed to obtain "id"; please report this issue', "failed"),  # only Bandcamp's means nothing to play
+        ("ERROR: video servers rr1---sn-a.googlevideo.com and rr1---sn-b.googlevideo.com don't answer", "stalled"),
+        ("ERROR: \r[download] Got error: HTTPSConnectionPool(host='x', port=443): Read timed out. (read timeout=20.0). Giving up after 10 retries", "stalled"),
         ("ERROR: something else entirely", "failed"),
         ("WARNING: [youtube] Some formats are unavailable", "failed"),  # warnings don't count
     ],
@@ -45,7 +47,7 @@ def test_classify_error(line, code):
 def test_build_command():
     cfg = Config(max_playlist_items=7, ytdlp_args=("--js-runtimes", "node"))
     audio = build_command("https://youtu.be/x", "audio", Path("/tmp/job"), cfg, ["--proxy", "http://p"])
-    assert audio[1:3] == ["-m", "yt_dlp"]
+    assert audio[1:3] == ["-m", "scdlbot.ytdlp_run"]
     assert "-x" in audio and "1:7" in audio
     assert audio[-4:] == ["--proxy", "http://p", "--js-runtimes", "node"]
     video = build_command("https://x.com/u/status/1", "video", Path("/tmp/job"), cfg, [])
@@ -146,6 +148,23 @@ async def test_download_without_an_error_line_says_how_far_yt_dlp_got(monkeypatc
     with pytest.raises(DownloadError) as error:  # an ERROR line explains it
         await run_fake_ytdlp(monkeypatch, tmp_path, extra_error="ERROR: [Bandcamp] x: something new", script=SILENT_OUTPUT)
     assert (error.value.code, error.value.unexplained) == ("failed", False)
+
+
+async def test_bandcamp_albums_with_nothing_to_play_are_unavailable(monkeypatch, tmp_path):
+    from scdlbot.ytdlp import DownloadError
+
+    output = r"""
+print("[Bandcamp:album] Extracting URL: https://a.bandcamp.com/album/b")
+print("[download] Downloading playlist: B")
+print("[Bandcamp:album] Playlist B: Downloading 0 items")
+print("[download] Finished downloading playlist: B")
+"""
+    with pytest.raises(DownloadError) as error:
+        await run_fake_ytdlp(monkeypatch, tmp_path, script=output, url="https://a.bandcamp.com/album/b")
+    assert (error.value.code, error.value.unexplained) == ("unavailable", False)
+    with pytest.raises(DownloadError) as error:  # on other sites it may be something else, e.g. a login
+        await run_fake_ytdlp(monkeypatch, tmp_path, script=output.replace("[Bandcamp:album]", "[instagram:story]"))
+    assert (error.value.code, error.value.unexplained) == ("failed", True)
 
 
 def test_to_item_authors_per_site():

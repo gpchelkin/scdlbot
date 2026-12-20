@@ -1,6 +1,6 @@
 # Privacy Policy of @scdlbot
 
-Last updated: 2026-10-30
+Last updated: 2026-12-20
 
 This policy covers only the Telegram bot [@scdlbot](https://t.me/scdlbot), run by George Pchelkin ([@gpchelkin](https://t.me/gpchelkin)).
 It replaces Telegram's [Standard Privacy Policy for bots](https://telegram.org/privacy-tpa).
@@ -16,6 +16,7 @@ The bot keeps only what it needs to download links and to count its users:
 |---|---|---|
 | Your Telegram user ID and the language of your Telegram app (e.g. `en`), for each day you use the bot | Number of daily, weekly and monthly users, and their app languages | Indefinitely |
 | Each supported link you send, with your user ID, the chat ID, the message ID and the result of the download | The download queue (so downloads survive a restart), limits per user, finding problems with sites | 90 days |
+| For single YouTube and SoundCloud links: Telegram's ID of the file the bot sent, with its title, author and link, but **not** who asked for it | Sending the same file again without downloading it, when anyone sends the same link | 14 days |
 | Chat ID and type (private, group, channel) and the chat's /settings | Remembering your settings | Indefinitely |
 | Server logs, including links and chat IDs | Finding and fixing errors | About one month, then deleted automatically |
 
@@ -24,7 +25,7 @@ The bot does **not** store:
 - The text of your messages. In groups the bot sees every message, but only looks for links in them.
 - Your name, username or phone number.
 - The files it downloads: each file is deleted from the server right after it's sent to Telegram.
-  Files sent to you stay in your Telegram chat, like any other message.
+  Files sent to you stay in your Telegram chat, like any other message. The bot only keeps Telegram's ID of some of them (above).
 
 Statistics derived from this data (e.g. number of downloads per site and day) contain no user or chat IDs and are kept indefinitely.
 

@@ -86,6 +86,8 @@ ERRORS = (
             "couldn't connect",
         ),
     ),
+    # The server doesn't answer, e.g. YouTube's video servers (see ytdlp_run):
+    ("stalled", ("don't answer", "timed out")),
     # "Unable to extract user id": Instagram stories without a login, with the stories fix of yt-dlp PR 17885
     ("login", ("sign in to", "login required", "--cookies", "requires authentication", "private video", "unable to extract user id")),
     # Nothing to download but DRM formats or preview images: YouTube does this to logged-in clients for some videos (see jobs):
@@ -111,12 +113,14 @@ ERRORS = (
 
 
 class DownloadError(Exception):
-    """unexplained: yt-dlp gave no error line (it crashed, was killed, or found nothing), so it may well work through another route."""
+    """unexplained: yt-dlp gave no error line (it crashed, was killed, or found nothing), so it may well work through another route.
+    try_later: the site is limiting the account that always logs in to it, so the job should go back to the queue (see jobs)."""
 
     def __init__(self, code: str, details: str = "", unexplained: bool = False):
         super().__init__(f"{code}: {details}" if details else code)
         self.code = code
         self.unexplained = unexplained
+        self.try_later = False
 
 
 def classify_error(lines: list[str]) -> str:
@@ -191,7 +195,7 @@ def command_for_logs(command: list[str]) -> str:
 
 def build_command(url: str, kind: str, job_dir: Path, cfg: Config, extra: list[str], photos: bool = False, mp3: bool = False, height: int = SHORT_VIDEO_HEIGHT) -> list[str]:
     return [
-        sys.executable, "-m", "yt_dlp", "--ignore-config", url,
+        sys.executable, "-m", "scdlbot.ytdlp_run", "--ignore-config", url,  # yt-dlp with YouTube's backup video servers
         "-P", str(job_dir), "-o", "%(playlist_index|)03d%(playlist_index&_|)s%(title).80B [%(id)s].%(ext)s",
         "-O", f"after_move:%(.{{{FIELDS}}})j", "--no-quiet", "--no-progress", "--no-playlist",
         "-I", f"1:{cfg.max_playlist_items}", "--max-filesize", str(cfg.max_convert_file_size), "--cache-dir", str(cfg.cache_dir),
@@ -276,6 +280,8 @@ async def download(
         if errors:
             raise DownloadError(error, "; ".join(errors)[-500:])
         # No error line: yt-dlp's last lines say how far it got
+        if any(line.startswith("[Bandcamp") and "Downloading 0 items" in line for line in tail):
+            error = "unavailable"  # an album whose tracks can't be played on its page either
         last = "; ".join(line for line in list(tail)[-3:] if line)[-400:] or "no output"
         raise DownloadError(error, f"yt-dlp exited with {code} and no error line, last: {last}", unexplained=error == "failed")
 

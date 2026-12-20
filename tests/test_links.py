@@ -30,7 +30,6 @@ CFG = Config()
         ("https://twitter.com/thecybergunny/status/1783930694407790959/video/1", "Twitter", VIDEO),
         ("https://x.com/i/status/123", "Twitter", VIDEO),
         ("https://t.co/NjDC0orve0", "Twitter", VIDEO),
-        ("https://music.yandex.com/album/1/track/2", "Yandex Music", AUDIO),
     ],
 )
 def test_known_sites(url, site, kind):
@@ -216,3 +215,37 @@ def test_which_links_have_a_video_besides_the_audio():
     assert video("https://www.youtube.com/watch?v=jNQXAC9IVRw") and video("https://youtu.be/x") and video("https://vimeo.com/76979871")
     assert not video("https://soundcloud.com/a/b") and not video("https://www.youtube.com/shorts/x")  # audio only / video already
     assert not video("https://www.tiktok.com/@u/video/1")
+
+
+def test_yandex_music_is_unsupported_for_now():
+    for unknown_sites in (False, True):
+        assert classify("https://music.yandex.com/album/1/track/2", CFG, unknown_sites) is None
+
+
+@pytest.mark.parametrize(
+    ("url", "site", "key"),
+    [
+        ("https://youtu.be/jNQXAC9IVRw?si=AbC", "YouTube", "jNQXAC9IVRw"),
+        ("https://music.youtube.com/watch?v=jNQXAC9IVRw&list=PL6D1DFED", "YouTube", "jNQXAC9IVRw"),
+        ("https://www.youtube.com/shorts/jNQXAC9IVRw", "YouTube", "shorts/jNQXAC9IVRw"),  # better quality than behind other links
+        ("https://www.youtube.com/playlist?list=PL6D1DFED7726BF7AC", "YouTube", None),
+        ("https://soundcloud.com/a/b?utm_source=clipboard", "SoundCloud", "a/b"),
+        ("https://soundcloud.com/a/b/s-SeCret", "SoundCloud", "a/b/s-SeCret"),
+        ("https://soundcloud.com/a/sets/b", "SoundCloud", "a/sets/b"),  # its files are playlist items, so they're never saved
+        ("https://api.soundcloud.com/tracks/123", "SoundCloud", None),
+        ("https://www.instagram.com/reel/CtZbNhtrJv3/", "Instagram", None),
+        ("https://example.com/a", "example.com", None),
+    ],
+)
+def test_file_key(url, site, key):
+    from scdlbot.links import file_key
+
+    assert file_key(url, site, AUDIO, False) == (key and f"{site} {key} audio")
+
+
+def test_file_key_tells_settings_apart():
+    from scdlbot.links import file_key
+
+    url = "https://youtu.be/jNQXAC9IVRw"
+    keys = [file_key(url, "YouTube", kind, mp3) for kind, mp3 in ((AUDIO, False), (AUDIO, True), (VIDEO, False), (VIDEO, True))]
+    assert len(set(keys)) == 3 and keys[2] == keys[3]  # Always MP3 doesn't change videos

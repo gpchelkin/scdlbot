@@ -29,6 +29,7 @@ DOWNLOAD_ERRORS = Counter("scdlbot_download_errors", "Download errors of finishe
 ROUTE_ATTEMPTS = Counter("scdlbot_route_attempts", "Downloads tried through each route", ["site", "route", "result"])
 ROUTE_RETRIES = Counter("scdlbot_route_retries", "Downloads tried again through another route after failing through this one", ["site", "route", "code"])
 ROUTE_UP = Gauge("scdlbot_route_up", "1 if the route is used for the site, 0 if it's left out after too many errors", ["site", "route"])
+ACCOUNT_PAUSES = Counter("scdlbot_account_pauses", "Times downloads were held because a site kept limiting its always account", ["site", "route"])
 REENCODES = Counter("scdlbot_video_reencodes", "Videos re-encoded to h264 (Telegram iOS plays neither VP9 nor some HEVC)", ["codec", "result"])
 TELEGRAM_ERRORS = Counter("scdlbot_telegram_errors", "Telegram API errors while sending", ["type"])
 REJECTED = Counter("scdlbot_rejected", "Links not accepted because of limits", ["reason"])
@@ -117,7 +118,7 @@ def init_sentry(dsn: str) -> None:
 
 # Error codes that point at a problem with the site or with us (logged out, IP blocked, site changed),
 # rather than with the link (deleted, private, DRM, too large...):
-INFRA_ERRORS = frozenset({"login", "blocked", "network", "failed", "timeout", "send"})
+INFRA_ERRORS = frozenset({"login", "blocked", "network", "stalled", "failed", "timeout", "send"})
 
 
 class SiteWatch:

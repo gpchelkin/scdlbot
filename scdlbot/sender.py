@@ -4,6 +4,7 @@ import asyncio
 import html
 import logging
 from collections import Counter
+from dataclasses import replace
 
 from telegram import Bot, InputMediaAudio, InputMediaPhoto, InputMediaVideo, LinkPreviewOptions, ReplyParameters
 from telegram.constants import ParseMode
@@ -33,6 +34,7 @@ class Sender:
         self.album: list[Item] = []
         self.sent = self.failed = self.bytes = 0
         self.kinds: Counter[str] = Counter()  # files sent by kind, as in metrics (short: YouTube Shorts)
+        self.last: Item | None = None  # the last file sent on its own (not in an album), with its file_id on Telegram
         self.reply = ReplyParameters(job.message_id, allow_sending_without_reply=True) if job.captions else None
 
     async def add(self, item: Item) -> None:
@@ -49,7 +51,45 @@ class Sender:
     async def flush(self) -> None:
         if self.album:
             items, self.album = self.album, []
-            await self._send(items)
+            # An album is either all audio or photos and videos: Telegram refuses a mix (a TikTok user's page may have both)
+            first = items[0].kind == AUDIO
+            for group in ([i for i in items if (i.kind == AUDIO) == first], [i for i in items if (i.kind == AUDIO) != first]):
+                if group:
+                    await self._send(group)
+
+    async def send_saved(self, item: Item) -> bool:
+        """Send a file that's already on Telegram (item.file_id). False if Telegram doesn't take its ID any more."""
+        try:
+            for attempt in range(2):
+                try:
+                    await self._send_one(item, timeout=30)
+                    break
+                except BadRequest as exc:
+                    if "not enough rights" in str(exc).lower():
+                        raise
+                    log.info("Job %s: could not send %s again: %s", self.job.id, item.file_id, exc)
+                    return False
+                except NetworkError:
+                    if attempt:
+                        raise
+                    await asyncio.sleep(3)
+        except Forbidden:
+            raise
+        except TelegramError as exc:
+            log.warning("Job %s: could not send a saved file: %s", self.job.id, exc)
+            observe.TELEGRAM_ERRORS.labels(type(exc).__name__).inc()
+            self.failed += 1
+        else:
+            self._count(item, 0)
+        return True
+
+    def _count(self, item: Item, size: int) -> None:
+        kind = "short" if item.short and item.kind == VIDEO else item.kind
+        self.sent += 1
+        self.bytes += size
+        self.kinds[kind] += 1
+        observe.ITEMS_SENT.labels(site_label(self.job.site), kind).inc()
+        observe.BYTES_SENT.labels(site_label(self.job.site), kind).inc(size)
 
     async def _send(self, items: list[Item]) -> None:
         if missing := [item for item in items if not item.path.exists()]:  # shouldn't happen, but must not crash the job
@@ -83,19 +123,15 @@ class Sender:
             observe.TELEGRAM_ERRORS.labels(type(exc).__name__).inc()
             self.failed += len(items)
         else:
-            self.sent += len(items)
-            self.bytes += size
-            site = site_label(self.job.site)
             for item, item_size in zip(items, sizes, strict=True):
-                kind = "short" if item.short and item.kind == VIDEO else item.kind
-                self.kinds[kind] += 1
-                observe.ITEMS_SENT.labels(site, kind).inc()
-                observe.BYTES_SENT.labels(site, kind).inc(item_size)
+                self._count(item, item_size)
         finally:
             for item in items:
                 item.path.unlink(missing_ok=True)
 
     def _file(self, item: Item):
+        if item.file_id:
+            return item.file_id
         # A local Bot API server reads the file from disk by its file:// URI, the cloud one needs it uploaded:
         return item.path if self.cfg.local_mode else item.path.read_bytes()
 
@@ -153,13 +189,15 @@ class Sender:
         timeouts = {"read_timeout": timeout, "write_timeout": timeout}
         if item.kind == PHOTO:
             del common["duration"]
-            await self.bot.send_photo(self.job.chat_id, self._file(item), filename=item.path.name, **common, **timeouts)
+            message = await self.bot.send_photo(self.job.chat_id, self._file(item), filename=item.path.name, **common, **timeouts)
         elif item.kind == VIDEO:
             video = self._file(item)
-            await self.bot.send_video(self.job.chat_id, video, width=item.width, height=item.height, supports_streaming=True, **common, **timeouts)
+            message = await self.bot.send_video(self.job.chat_id, video, width=item.width, height=item.height, supports_streaming=True, **common, **timeouts)
         else:
             audio = self._file(item)
-            await self.bot.send_audio(self.job.chat_id, audio, performer=item.performer, title=item.title, filename=item.path.name, **common, **timeouts)
+            message = await self.bot.send_audio(self.job.chat_id, audio, performer=item.performer, title=item.title, filename=item.path.name, **common, **timeouts)
+        sent = getattr(message, item.kind, None)  # message.audio or message.video
+        self.last = replace(item, file_id=sent.file_id) if item.kind in (AUDIO, VIDEO) and sent else None
 
     def _media(self, item: Item, first: bool) -> InputMediaAudio | InputMediaPhoto | InputMediaVideo:
         common = {"caption": self._caption(item, first), "parse_mode": ParseMode.HTML, "duration": item.duration}

@@ -79,6 +79,10 @@ MIGRATIONS = (
     "UPDATE chats SET previous_mode = 'dl', mode = 'ask_video' WHERE (mode = 'dl' AND type != 'channel') OR (mode IS NULL AND type = 'private');",
     # Files each job sent by kind (audio, video, short, photo, text) as JSON, e.g. {"photo": 2, "video": 1}; jobs by time for /stats:
     "ALTER TABLE jobs ADD COLUMN kinds TEXT; CREATE INDEX jobs_by_time ON jobs (created_at);",
+    # Files already on Telegram, to send them again without downloading (links.file_key; no user or chat in here). file_id is
+    # Telegram's, valid only for this bot; item is what captions need (title, author, link...), as JSON:
+    "CREATE TABLE files (key TEXT PRIMARY KEY, file_id TEXT NOT NULL, item TEXT NOT NULL, created_at INTEGER NOT NULL) WITHOUT ROWID; "
+    "CREATE INDEX files_by_time ON files (created_at);",
 )
 
 ACTIVE = ("queued", "running")
@@ -261,7 +265,21 @@ class DB:
         await self._run("UPDATE jobs SET status = 'expired', finished_at = ? WHERE status = 'queued' AND created_at < ?", (now(), now() - max_age))
         return [Job.from_row(r) for r in await self._all("SELECT * FROM jobs WHERE status = 'queued' ORDER BY id")]
 
-    async def prune(self, retention_days: int, ask_ttl: int = 48 * 3600) -> None:
+    # Files already on Telegram
+
+    async def save_file(self, key: str, file_id: str, item: str) -> None:
+        await self._run("INSERT OR REPLACE INTO files (key, file_id, item, created_at) VALUES (?, ?, ?, ?)", (key, file_id, item, now()))
+
+    async def file(self, key: str, max_days: int) -> tuple[str, str] | None:
+        """(file_id, item) of a file sent in the last max_days."""
+        rows = await self._all("SELECT file_id, item FROM files WHERE key = ? AND created_at > ?", (key, now() - max_days * 86400))
+        return (rows[0]["file_id"], rows[0]["item"]) if rows else None
+
+    async def forget_file(self, key: str) -> None:
+        await self._run("DELETE FROM files WHERE key = ?", (key,))
+
+    async def prune(self, retention_days: int, ask_ttl: int = 48 * 3600, files_days: int = 0) -> None:
+        await self._run("DELETE FROM files WHERE created_at < ?", (now() - files_days * 86400,))
         await self._run("UPDATE jobs SET status = 'expired', finished_at = ? WHERE status = 'asked' AND created_at < ?", (now(), now() - ask_ttl))
         if retention_days > 0:
             await self._run(

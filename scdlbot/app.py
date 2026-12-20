@@ -151,7 +151,7 @@ async def housekeeping(rt: Runtime) -> None:
                 observe.ACTIVE_USERS.labels(period).set(count)
             observe.set_languages(await rt.db.languages())
             if run % 12 == 0:
-                await rt.db.prune(rt.cfg.jobs_retention_days)
+                await rt.db.prune(rt.cfg.jobs_retention_days, files_days=rt.cfg.reuse_files_days)
         except Exception:
             log.exception("Housekeeping failed")
         await asyncio.sleep(300)
