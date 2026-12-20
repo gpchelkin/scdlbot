@@ -255,8 +255,13 @@ class DB:
         job.status = "queued"
         await self._run("UPDATE jobs SET status = 'queued', started_at = NULL WHERE id = ?", (job.id,))
 
-    async def active_jobs_for_message(self, chat_id: int, message_id: int) -> int:
-        rows = await self._all("SELECT count(*) FROM jobs WHERE chat_id = ? AND message_id = ? AND status IN (?, ?)", (chat_id, message_id, *ACTIVE))
+    async def still_waiting(self, job: Job) -> int:
+        """Jobs not finished yet that share the job's "wait a bit" message. A message with links may have two of those: for the
+        links downloaded right away, and for the ones it asked about first."""
+        rows = await self._all(
+            "SELECT count(*) FROM jobs WHERE chat_id = ? AND message_id = ? AND wait_message_id = ? AND status IN (?, ?)",
+            (job.chat_id, job.message_id, job.wait_message_id, *ACTIVE),
+        )
         return rows[0][0]
 
     async def resume(self, max_age: int) -> tuple[list[Job], list[Job]]:

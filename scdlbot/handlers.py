@@ -282,8 +282,9 @@ async def enqueue(rt: Runtime, context, chat: Chat, user: User | None, source: M
         return
     wait_text = texts.wait(rt.queue.waiting(*(link.site for link in links[:allowed])))
     wait = await context.bot.send_message(chat.id, wait_text, parse_mode=HTML, reply_parameters=reply_to(source.message_id))
-    for link in links[:allowed]:
-        await rt.queue.submit(await rt.db.add_job(new_job(chat, user, source, link, settings, "queued", wait.message_id)))
+    # All are saved before the first one starts: the last one to finish deletes the "wait a bit" message
+    for job in [await rt.db.add_job(new_job(chat, user, source, link, settings, "queued", wait.message_id)) for link in links[:allowed]]:
+        await rt.queue.submit(job)
 
 
 async def ask(rt: Runtime, context, chat: Chat, user: User | None, source: Message, links: list[Link], settings: ChatSettings) -> None:

@@ -54,8 +54,18 @@ async def setup(tmp_path, monkeypatch):
 
     async def run(download, **job_fields) -> Job:
         monkeypatch.setattr(jobs_module, "download", download)
-        values = {"chat_id": 5, "chat_type": "private", "user_id": 7, "message_id": 10, "url": "https://youtu.be/x", "site": "YouTube", "kind": "audio", "captions": True}
-        job = await db.add_job(Job(status="queued", wait_message_id=11, **(values | job_fields)))
+        values = {
+            "chat_id": 5,
+            "chat_type": "private",
+            "user_id": 7,
+            "message_id": 10,
+            "url": "https://youtu.be/x",
+            "site": "YouTube",
+            "kind": "audio",
+            "captions": True,
+            "wait_message_id": 11,
+        }
+        job = await db.add_job(Job(status="queued", **(values | job_fields)))
         await queue._run(job)
         return job
 
@@ -778,10 +788,28 @@ async def test_links_given_up_after_a_restart_are_asked_for_again(setup):
     recent = await queued("https://youtu.be/a", 10, 5 * 3600)
     await queued("https://youtu.be/b", 20, 7 * 3600)
     await queued("https://youtu.be/c", 20, 7 * 3600)  # from the same message
+    other = await queued("https://youtu.be/d", 20, 7 * 3600)  # this one after a question, with its own "wait a bit"
+    await db._run("UPDATE jobs SET wait_message_id = 25 WHERE id = ?", (other.id,))
     await queue.resume()
     assert [job.id for job in queue.queues["youtube"]._queue] == [recent.id]
     await queue._report_dropped()
-    assert bot.names() == ["send_message", "delete_message"]
-    (_, (chat_id, text), kwargs), (_, deleted, _) = bot.calls
+    assert bot.names() == ["send_message", "delete_message", "delete_message"]
+    (_, (chat_id, text), kwargs), (_, deleted, _), (_, deleted_too, _) = bot.calls
     assert chat_id == 5 and "send it again" in text and kwargs["reply_parameters"].message_id == 20
-    assert deleted == (5, 21) and not queue.dropped
+    assert (deleted, deleted_too) == ((5, 21), (5, 25)) and not queue.dropped
+
+
+async def test_each_wait_message_goes_away_with_its_own_links(setup):
+    """SoundCloud and Bandcamp links start right away (wait message 11), the YouTube one after 🎵 (12), and it's done before Bandcamp."""
+    cfg, db, bot, queue, run = setup
+    bandcamp = await db.add_job(Job(5, "private", 7, 10, "https://a.bandcamp.com/track/b", "Bandcamp", "audio", True, "queued", wait_message_id=11))
+
+    def deleted():
+        return [args for name, args, _ in bot.calls if name == "delete_message"]
+
+    await run(fake_download(1), site="SoundCloud", url="https://soundcloud.com/a/b", wait_message_id=11)
+    assert deleted() == []  # Bandcamp still needs it
+    await run(fake_download(1), wait_message_id=12)
+    assert deleted() == [(5, 12)]
+    await queue._run(bandcamp)
+    assert deleted() == [(5, 12), (5, 11)]

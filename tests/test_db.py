@@ -40,12 +40,12 @@ async def test_ask_flow_and_stats():
     assert [j.url for j in jobs] == ["https://youtu.be/x", "https://youtu.be/y"]
     assert all(j.status == "queued" and j.wait_message_id == 11 for j in jobs)
     assert await db.queue_asked(-1, 10, wait_message_id=11) == []  # second press does nothing
-    assert await db.active_jobs_for_message(-1, 10) == 2
+    assert await db.still_waiting(jobs[1]) == 2
 
     await db.start_job(jobs[0])
     jobs[0].status, jobs[0].items, jobs[0].bytes, jobs[0].kinds = "done", 3, 1000, '{"photo": 2, "video": 1}'
     await db.finish_job(jobs[0])
-    assert await db.active_jobs_for_message(-1, 10) == 1
+    assert await db.still_waiting(jobs[1]) == 1
     await db.touch_user(7)
     await db.touch_user(7, "pt-br")  # language learned later the same day
     await db.touch_user(8, "en")

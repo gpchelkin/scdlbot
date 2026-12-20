@@ -12,6 +12,8 @@
 - After a restart, links that waited in the queue for up to 6 hours are still downloaded (it was 1 hour), and older ones
   get a reply that asks to send them again, instead of "Wait a bit" forever.
 - "Wait a bit" says the place in the queue after pressing 🎵, 🎬 or ⬇️ too, not only for links downloaded right away.
+- "Wait a bit" goes away when a message has both links downloaded right away and links it asked about first: one of its two
+  "wait a bit" messages stayed if its links finished before the others.
 - Servers that don't answer have their own error, `stalled`, in replies, metrics and alerts.
 - Yandex Music links are treated as unsupported for now: every download failed.
 - Albums with both audio and videos (a TikTok user's page) are sent as two: Telegram refuses a mixed one.

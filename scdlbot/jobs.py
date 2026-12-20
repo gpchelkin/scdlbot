@@ -124,6 +124,7 @@ class JobQueue:
         """Ask for the links given up after a restart again: one reply for each message with links, instead of "wait a bit"."""
         for job in {(job.chat_id, job.message_id): job for job in self.dropped}.values():
             await self._reply(job, texts.DROPPED)
+        for job in {(job.chat_id, job.wait_message_id): job for job in self.dropped}.values():
             await self._delete_wait_message(job)
         self.dropped = []
 
@@ -469,6 +470,6 @@ class JobQueue:
             log.info("Job %s: could not report to the owner: %s", job.id, exc)
 
     async def _delete_wait_message(self, job: Job) -> None:
-        if job.wait_message_id and not await self.db.active_jobs_for_message(job.chat_id, job.message_id):
+        if job.wait_message_id and not await self.db.still_waiting(job):
             with suppress(TelegramError):
                 await self.bot.delete_message(job.chat_id, job.wait_message_id)
