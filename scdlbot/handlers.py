@@ -280,8 +280,7 @@ async def enqueue(rt: Runtime, context, chat: Chat, user: User | None, source: M
         text = texts.BUSY if reason == "queue" else texts.USER_LIMIT.format(count=rt.cfg.max_user_jobs)
         await context.bot.send_message(chat.id, text, parse_mode=HTML, reply_parameters=reply_to(source.message_id))
         return
-    waiting = rt.queue.waiting(links[0].site)
-    wait_text = texts.wait() + (f" <i>(#{waiting} in queue)</i>" if waiting else "")
+    wait_text = texts.wait(rt.queue.waiting(*(link.site for link in links[:allowed])))
     wait = await context.bot.send_message(chat.id, wait_text, parse_mode=HTML, reply_parameters=reply_to(source.message_id))
     for link in links[:allowed]:
         await rt.queue.submit(await rt.db.add_job(new_job(chat, user, source, link, settings, "queued", wait.message_id)))
@@ -335,7 +334,7 @@ async def ask_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         await delete_quietly(query.message)
         return
     await query.answer(texts.WAIT[0])
-    await query.edit_message_text(texts.wait(), parse_mode=HTML)
+    await query.edit_message_text(texts.wait(rt.queue.waiting(*(job.site for job in jobs[:allowed]))), parse_mode=HTML)
     for job in jobs[:allowed]:
         await rt.queue.submit(job)
 

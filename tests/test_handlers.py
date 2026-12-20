@@ -58,13 +58,14 @@ async def test_ask_mode_in_group_then_press_download(env):
     name, _, kwargs = bot.calls[-1]
     assert name == "send_message" and kwargs["reply_markup"].inline_keyboard[0][0].callback_data == "ask:dl:10"
 
+    rt.queue.busy["youtube"] = rt.queue.pools["youtube"]  # the SoundCloud link would start right away, the YouTube one waits
     prompt = message(group, text="🎶 links found, what to do?", entities=[], message_id=11)
     prompt.set_bot(bot)
     query = CallbackQuery("q1", USER, "chat", message=prompt, data="ask:dl:10")
     query.set_bot(bot)
     await handlers.ask_button(Update(2, callback_query=query), context)
     assert rt.queue.size() == 2
-    assert "edit_message_text" in bot.names()
+    assert next(str(args) + str(kwargs) for name, args, kwargs in bot.calls if name == "edit_message_text").count("(#1 in queue)") == 1
 
     await handlers.ask_button(Update(3, callback_query=query), context)  # pressed again: nothing left to queue
     assert rt.queue.size() == 2

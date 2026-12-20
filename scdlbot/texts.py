@@ -23,6 +23,7 @@ NOT_ADMIN = "You're not an admin of this chat."
 NOT_ALLOWED = "This command isn't allowed in this chat."
 BUSY = "<b>Sorry</b>, I'm overloaded right now. Please try again in a few minutes."
 USER_LIMIT = "<b>Sorry</b>, you already have {count} downloads in progress, please wait for them to finish."
+DROPPED = "<b>Sorry</b>, I was restarted and couldn't get to your link in time. Please send it again."
 CAPPED = "I sent only the first {sent} of {total} items from this link."
 SETTINGS_CHANGED = "Settings changed"
 SETTINGS_NOT_CHANGED = "Settings not changed"
@@ -52,5 +53,6 @@ ERRORS = {
 }
 
 
-def wait() -> str:
-    return f"<i>{random.choice(WAIT)}</i>"
+def wait(place: int = 0) -> str:
+    """place: the link's place in the queue, if it has to wait."""
+    return f"<i>{random.choice(WAIT)}</i>" + (f" <i>(#{place} in queue)</i>" if place else "")

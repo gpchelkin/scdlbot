@@ -259,11 +259,12 @@ class DB:
         rows = await self._all("SELECT count(*) FROM jobs WHERE chat_id = ? AND message_id = ? AND status IN (?, ?)", (chat_id, message_id, *ACTIVE))
         return rows[0][0]
 
-    async def resume(self, max_age: int) -> list[Job]:
-        """Jobs to run again after a restart; older ones are given up."""
+    async def resume(self, max_age: int) -> tuple[list[Job], list[Job]]:
+        """After a restart: the jobs to run again, and the older ones, which are given up."""
         await self._run("UPDATE jobs SET status = 'queued', started_at = NULL WHERE status = 'running'")
-        await self._run("UPDATE jobs SET status = 'expired', finished_at = ? WHERE status = 'queued' AND created_at < ?", (now(), now() - max_age))
-        return [Job.from_row(r) for r in await self._all("SELECT * FROM jobs WHERE status = 'queued' ORDER BY id")]
+        dropped = await self._all("UPDATE jobs SET status = 'expired', finished_at = ? WHERE status = 'queued' AND created_at < ? RETURNING *", (now(), now() - max_age))
+        queued = await self._all("SELECT * FROM jobs WHERE status = 'queued' ORDER BY id")
+        return [Job.from_row(row) for row in queued], [Job.from_row(row) for row in dropped]
 
     # Files already on Telegram
 

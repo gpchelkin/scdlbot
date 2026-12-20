@@ -33,7 +33,7 @@ log = logging.getLogger(__name__)
 
 POOLS = {site.name: site.pool for site in SITES}
 NO_PREVIEW = LinkPreviewOptions(is_disabled=True)
-RESUME_MAX_AGE = 3600  # after a restart, re-run queued jobs younger than this
+RESUME_MAX_AGE = 6 * 3600  # after a restart, re-run queued jobs younger than this; the others are told to send their links again
 REUSED = "reused"  # the "route" of jobs whose file was already on Telegram
 PAUSE_PATIENCE = 1800  # jobs older than this don't wait for a paused account any longer: they fail as "blocked"
 # What's kept of a sent file for the captions of the next jobs that get it:
@@ -64,6 +64,7 @@ class JobQueue:
         self.last_progress = time.monotonic()
         self.workers: list[asyncio.Task] = []
         self.last_errors: dict[str, str] = {}  # site: the latest download error, for owner alerts
+        self.dropped: list[Job] = []  # jobs given up after a restart, whose chats are still to be told
         self.quick: set[int] = set()  # jobs in the main queue, although it's not their pool, because their file is on Telegram
         self.tried_later: set[int] = set()  # jobs that went back to the queue once because the site limited the account
         self.owner_chats: dict[int, tuple[float, str | None]] = {}  # chat: (when checked, its title if the owner is in it)
@@ -88,10 +89,9 @@ class JobQueue:
         free = self.cfg.max_user_jobs - self.active[owner]
         return (max(0, min(wanted, free)), None if free >= wanted else "user")
 
-    def waiting(self, site: str) -> int:
-        """Jobs ahead of a new one from this site, if all workers of its pool are busy."""
-        pool = pool_for(site)
-        return self.queues[pool].qsize() + 1 if self.busy[pool] >= self.pools[pool] else 0
+    def waiting(self, *sites: str) -> int:
+        """The place in the queue of a new job from these sites (the last one to start), 0 if it starts right away."""
+        return max(self.queues[pool].qsize() + 1 if self.busy[pool] >= self.pools[pool] else 0 for pool in map(pool_for, sites))
 
     def put(self, job: Job, pool: str | None = None) -> None:
         self.active[job.owner] += 1
@@ -109,14 +109,23 @@ class JobQueue:
     # Lifecycle
 
     async def resume(self) -> None:
-        jobs = await self.db.resume(RESUME_MAX_AGE)
+        jobs, self.dropped = await self.db.resume(RESUME_MAX_AGE)
         for job in jobs:
             self.put(job)
-        if jobs:
-            log.info("Resumed %d jobs interrupted by restart", len(jobs))
+        if jobs or self.dropped:
+            log.info("Resumed %d jobs interrupted by restart, gave up %d older ones", len(jobs), len(self.dropped))
 
     def start(self) -> None:
         self.workers = [asyncio.create_task(self._worker(pool), name=f"{pool}-{n}") for pool, count in self.pools.items() for n in range(count)]
+        if self.dropped:
+            self.workers.append(asyncio.create_task(self._report_dropped(), name="dropped"))
+
+    async def _report_dropped(self) -> None:
+        """Ask for the links given up after a restart again: one reply for each message with links, instead of "wait a bit"."""
+        for job in {(job.chat_id, job.message_id): job for job in self.dropped}.values():
+            await self._reply(job, texts.DROPPED)
+            await self._delete_wait_message(job)
+        self.dropped = []
 
     async def stop(self) -> None:
         for worker in self.workers:
@@ -407,6 +416,10 @@ class JobQueue:
         else:
             text = texts.ERRORS.get(job.error or "", texts.ERRORS["failed"])
             text = text.format(max_mb=self.cfg.max_convert_file_size // 1_000_000)
+        await self._reply(job, text)
+
+    async def _reply(self, job: Job, text: str) -> None:
+        """Answer the message with the job's link."""
         try:
             reply = ReplyParameters(job.message_id, allow_sending_without_reply=True)
             await self.bot.send_message(job.chat_id, text, parse_mode=ParseMode.HTML, reply_parameters=reply)

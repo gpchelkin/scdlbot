@@ -64,9 +64,11 @@ async def test_resume_after_restart():
     running = await db.add_job(make_job())
     await db.start_job(running)
     await db.add_job(make_job(url="https://youtu.be/z"))
-    resumed = await db.resume(max_age=3600)
-    assert [j.status for j in resumed] == ["queued", "queued"]
-    assert await db.resume(max_age=-1) == []  # everything is too old now
+    resumed, dropped = await db.resume(max_age=3600)
+    assert [j.status for j in resumed] == ["queued", "queued"] and dropped == []
+    resumed, dropped = await db.resume(max_age=-1)  # everything is too old now
+    assert resumed == [] and [j.status for j in dropped] == ["expired", "expired"]
+    assert await db.resume(max_age=-1) == ([], [])  # told about only once
     await db.close()
 
 

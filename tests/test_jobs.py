@@ -765,3 +765,23 @@ async def test_downloads_wait_while_the_account_is_paused(setup, tmp_path, monke
     assert (job.status, job.error, job.route, download.calls) == ("failed", "blocked", "che1", 0)
     job = await run(download, site="SoundCloud", url="https://soundcloud.com/a/b")
     assert job.status == "done"  # other sites don't wait
+
+
+async def test_links_given_up_after_a_restart_are_asked_for_again(setup):
+    cfg, db, bot, queue, run = setup
+
+    async def queued(url: str, message_id: int, age: int) -> Job:
+        job = await db.add_job(Job(5, "private", 7, message_id, url, "YouTube", "audio", True, "queued", wait_message_id=message_id + 1))
+        await db._run("UPDATE jobs SET created_at = created_at - ? WHERE id = ?", (age, job.id))
+        return job
+
+    recent = await queued("https://youtu.be/a", 10, 5 * 3600)
+    await queued("https://youtu.be/b", 20, 7 * 3600)
+    await queued("https://youtu.be/c", 20, 7 * 3600)  # from the same message
+    await queue.resume()
+    assert [job.id for job in queue.queues["youtube"]._queue] == [recent.id]
+    await queue._report_dropped()
+    assert bot.names() == ["send_message", "delete_message"]
+    (_, (chat_id, text), kwargs), (_, deleted, _) = bot.calls
+    assert chat_id == 5 and "send it again" in text and kwargs["reply_parameters"].message_id == 20
+    assert deleted == (5, 21) and not queue.dropped
