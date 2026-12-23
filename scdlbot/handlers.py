@@ -2,6 +2,7 @@
 
 import html
 import logging
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 
 import httpx
@@ -334,10 +335,14 @@ async def ask_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         await query.answer(texts.BUSY if reason == "queue" else texts.USER_LIMIT.format(count=rt.cfg.max_user_jobs), show_alert=True)
         await delete_quietly(query.message)
         return
-    await query.answer(texts.WAIT[0])
-    await query.edit_message_text(texts.wait(rt.queue.waiting(*(job.site for job in jobs[:allowed]))), parse_mode=HTML)
+    wait_text = texts.wait(rt.queue.waiting(*(job.site for job in jobs[:allowed])))
+    # First of all, as they are "queued" in the database already: if Telegram refused the answer first, they'd never start
     for job in jobs[:allowed]:
         await rt.queue.submit(job)
+    with suppress(TelegramError):  # e.g. the button was pressed too long ago to answer
+        await query.answer(texts.WAIT[0])
+    with suppress(TelegramError):  # e.g. the job is done already, and has deleted the message
+        await query.edit_message_text(wait_text, parse_mode=HTML)
 
 
 async def old_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

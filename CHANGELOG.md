@@ -18,6 +18,8 @@
   reason (error `logged_out`) instead of waiting in the queue first. New cookies are tried as soon as the bot has them.
 - The owner's alert about a failing site counts the downloads that finished in the last `ALERT_WINDOW` seconds. It counted
   only links also sent in that time, so it missed a site whose links waited in the queue for longer before they failed.
+- Links start after pressing 🎵, 🎬 or ⬇️ even if Telegram doesn't take the bot's answer to the button: they stayed in the
+  queue forever, with no word to the user.
 - Servers that don't answer have their own error, `stalled`, in replies, metrics and alerts.
 - Yandex Music links are treated as unsupported for now: every download failed.
 - Albums with both audio and videos (a TikTok user's page) are sent as two: Telegram refuses a mixed one.

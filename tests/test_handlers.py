@@ -218,3 +218,29 @@ async def test_settings_mode_buttons(env):
     keyboard = bot.calls[-1][2]["reply_markup"].inline_keyboard
     assert [row[0].text for row in keyboard[:3]] == ["🔘 Auto-download all", "⚪ Auto-download + ask about video", "⚪ Ask before downloading"]
     assert keyboard[3][0].text == "⬜ Unknown sites"
+
+
+async def test_pressed_links_start_even_if_telegram_refuses_the_answer(env, monkeypatch):
+    from telegram.error import BadRequest
+
+    rt, bot, context = env
+    group = Chat(-100, Chat.SUPERGROUP)
+    await handlers.links_message(Update(1, message=message(group)), context)
+
+    async def refuse(*args, **kwargs):
+        raise BadRequest("Query is too old and response timeout expired or query id is invalid")
+
+    monkeypatch.setattr(bot, "answer_callback_query", refuse, raising=False)
+    prompt = message(group, text="🎶 links found, what to do?", entities=[], message_id=11)
+    prompt.set_bot(bot)
+    query = CallbackQuery("q1", USER, "chat", message=prompt, data="ask:dl:10")
+    query.set_bot(bot)
+    await handlers.ask_button(Update(2, callback_query=query), context)
+    assert rt.queue.size() == 2 and "edit_message_text" in bot.names()
+
+    await handlers.links_message(Update(3, message=message(group, message_id=20)), context)
+    monkeypatch.setattr(bot, "edit_message_text", refuse, raising=False)  # e.g. the message is gone
+    query = CallbackQuery("q2", USER, "chat", message=prompt, data="ask:dl:20")
+    query.set_bot(bot)
+    await handlers.ask_button(Update(4, callback_query=query), context)
+    assert rt.queue.size() == 4
