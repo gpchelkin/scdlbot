@@ -207,14 +207,17 @@ class JobQueue:
         await self.db.chat_left(job.chat_id)
         return "forbidden"
 
-    async def _wait_out_pause(self, job: Job) -> bool:
-        """Wait while the site's account is paused (RoutePool.note_limit). False if the job has waited long enough."""
+    async def _wait_out_pause(self, job: Job) -> str | None:
+        """Wait while the site's account is paused (RoutePool.note_limit). Returns an error code if the job has waited long
+        enough, or if it's no use: the account is logged out."""
         while left := self.routes.pause_left(job.site):
+            if code := self.routes.refused(job.site):
+                return code
             if time.time() - job.created_at > PAUSE_PATIENCE:
-                return False
+                return "blocked"
             self.last_progress = time.monotonic()
             await asyncio.sleep(min(left, 30))  # a reload ends pauses
-        return True
+        return None
 
     async def _run(self, job: Job) -> None:
         started = time.monotonic()
@@ -228,9 +231,9 @@ class JobQueue:
             self.put(job)
             return
         login_only = needs_login(job.url, job.site)
-        if not login_only and not await self._wait_out_pause(job):
+        if not login_only and (refused := await self._wait_out_pause(job)):
             job.route = self.routes.pick(job.site).name
-            await self._finish(job, Sender(self.bot, self.cfg, job), "blocked", started)
+            await self._finish(job, Sender(self.bot, self.cfg, job), refused, started)
             return
         started = time.monotonic()
         observe.QUEUE_WAIT_SECONDS.observe(max(0, time.time() - job.created_at))
@@ -316,7 +319,8 @@ class JobQueue:
                 total = await self._download(job, job_dir, sender, route, allow_silent=last_try)
             except DownloadError as exc:
                 self.routes.record(job.site, route.name, exc.code, str(exc))
-                self.routes.note_limit(job.site, route, exc.code)
+                if alert := self.routes.note_limit(job.site, route, exc.code):
+                    await self._alert_owner(alert)
                 if tries is not None:
                     tries.append(f"{route.describe()}: {exc}")
                 if sender.sent or sender.failed or sender.album:
@@ -341,7 +345,7 @@ class JobQueue:
                     silent.add(route.name)
                     other = self.routes.untried(job.site, silent, login_only or tried_login)
                 if not other:
-                    exc.try_later = exc.code == "blocked" and bool(route.account) and not route.via
+                    exc.try_later = exc.code in ("blocked", "logged_out") and bool(route.account) and not route.via and not self.routes.refused(job.site)
                     raise
                 log.info("Job %s: %s via %s, trying again via %s", job.id, exc.code, route.describe(), other.describe())
                 observe.ROUTE_RETRIES.labels(site_label(job.site), route.name, exc.code).inc()
@@ -426,6 +430,14 @@ class JobQueue:
             await self.bot.send_message(job.chat_id, text, parse_mode=ParseMode.HTML, reply_parameters=reply)
         except TelegramError as exc:
             log.info("Job %s: could not report: %s", job.id, exc)
+
+    async def _alert_owner(self, text: str) -> None:
+        log.warning("Site alert: %s", text)
+        if self.cfg.owner_id:
+            try:
+                await self.bot.send_message(self.cfg.owner_id, text, parse_mode=ParseMode.HTML, link_preview_options=NO_PREVIEW)
+            except TelegramError as exc:
+                log.warning("Could not send an alert to the owner: %s", exc)
 
     async def _owner_chat_title(self, chat_id: int) -> str | None:
         """The chat's title if the owner is in it (a member, an admin...), else None. Remembered for OWNER_CHATS_TTL."""

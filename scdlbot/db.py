@@ -315,10 +315,11 @@ class DB:
         return users, {r[0]: r[1] for r in statuses}, {r[0]: r[1] for r in kinds}
 
     async def recent_results(self, since: int) -> list[tuple[str, str | None, int]]:
-        """(site, error code, jobs) for jobs created since then and already finished."""
+        """(site, error code, jobs) for jobs finished since then, however long they waited in the queue (created_at only
+        narrows down the search: jobs don't wait for a day)."""
         rows = await self._all(
-            "SELECT site, error, count(*) FROM jobs WHERE status IN ('done', 'partial', 'failed', 'timeout') AND created_at > ? GROUP BY site, error",
-            (since,),
+            "SELECT site, error, count(*) FROM jobs WHERE status IN ('done', 'partial', 'failed', 'timeout') AND created_at > ? AND finished_at > ? GROUP BY site, error",
+            (since - 86400, since),
         )
         return [(r[0], r[1], r[2]) for r in rows]
 

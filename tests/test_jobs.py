@@ -813,3 +813,29 @@ async def test_each_wait_message_goes_away_with_its_own_links(setup):
     assert deleted() == [(5, 12)]
     await queue._run(bandcamp)
     assert deleted() == [(5, 12), (5, 11)]
+
+
+async def test_links_fail_right_away_while_the_account_is_logged_out(setup, tmp_path):
+    from scdlbot import texts
+    from scdlbot.routes import PAUSE_STREAK
+
+    cfg, db, bot, queue, run = setup
+    queue.cfg = Config(**(vars(cfg) | {"owner_id": 77}))
+    with_youtube_account(queue, tmp_path)
+    logged_out = counted(fake_download(0, error="logged_out"))
+    for _ in range(PAUSE_STREAK):
+        await run(logged_out)
+    to_owner = [args[1] for name, args, _ in bot.calls if name == "send_message" and args[0] == 77]
+    assert len(to_owner) == 1 and "log in again" in to_owner[0]
+    assert queue.queues["youtube"].qsize() == PAUSE_STREAK - 1  # before that they got a second chance, as when it's limited
+
+    bot.calls.clear()
+    job = await asyncio.wait_for(run(logged_out, message_id=20, wait_message_id=21), 5)  # sent just now, and still it doesn't wait
+    assert (job.status, job.error, logged_out.calls) == ("failed", "logged_out", PAUSE_STREAK)
+    assert bot.names() == ["send_message", "delete_message"] and bot.calls[0][1] == (5, texts.ERRORS["logged_out"])
+    await asyncio.wait_for(queue._run(queue.queues["youtube"].get_nowait()), 5)  # and neither do those that went back to the queue
+    assert logged_out.calls == PAUSE_STREAK
+
+    (account,) = queue.routes.accounts.values()
+    queue.routes.new_cookies(account.cookies)
+    assert (await run(fake_download(1))).status == "done"

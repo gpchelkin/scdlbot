@@ -118,7 +118,7 @@ def init_sentry(dsn: str) -> None:
 
 # Error codes that point at a problem with the site or with us (logged out, IP blocked, site changed),
 # rather than with the link (deleted, private, DRM, too large...):
-INFRA_ERRORS = frozenset({"login", "blocked", "network", "stalled", "failed", "timeout", "send"})
+INFRA_ERRORS = frozenset({"login", "logged_out", "blocked", "network", "stalled", "failed", "timeout", "send"})
 
 
 class SiteWatch:

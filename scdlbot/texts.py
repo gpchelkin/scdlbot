@@ -45,6 +45,7 @@ ERRORS = {
     "restricted": "<b>Sorry</b>, this is age-restricted or limited to certain audiences, so the website won't give it to me.",
     "login": "<b>Sorry</b>, the website wants me to log in to download this.",
     "blocked": "<b>Sorry</b>, the website is limiting my downloads right now. Please try again later.",
+    "logged_out": "<b>Sorry</b>, this website has logged me out, so I can't download from it until I'm logged in again. Please try again in a few hours.",
     "network": "<b>Sorry</b>, I couldn't connect to the website. Please try again later.",
     "stalled": "<b>Sorry</b>, the website's server isn't answering me. Please try again later.",
     "unavailable": "<b>Sorry</b>, this link is unavailable: it may be private, deleted or never existed.",

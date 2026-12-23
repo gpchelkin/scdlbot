@@ -120,6 +120,11 @@ How a download goes, in the order the bot decides:
    then twice as long each time it's refused again, up to 15. A refused job goes back to the queue once before it fails,
    and jobs older than 30 minutes fail instead of waiting. A reload ends the pause.
 
+   If yt-dlp says that the account's cookies are no longer valid, or a download is refused even after a 15-minute pause,
+   the owner gets a message to log in again, and the site's links fail right away (`logged_out` or `blocked`) instead of
+   waiting. A few downloads after each pause, and after the cookies change (they are fetched again every
+   `COOKIES_REFRESH` seconds), check if it works again.
+
 - `scdlbot fetch --route NAME URL` downloads through one route (with the site's `always` account there, if any), and
   `--account NAME` through an account, as a download that needs a login does.
 - [`tools/instagram_cookies.py`](https://github.com/gpchelkin/scdlbot/blob/master/tools/instagram_cookies.py) turns Instagram accounts bought "with cookies" into cookies.txt files.

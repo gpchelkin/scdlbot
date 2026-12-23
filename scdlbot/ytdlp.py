@@ -112,6 +112,11 @@ ERRORS = (
 )
 
 
+# yt-dlp's warning when YouTube has ended the session its cookies belong to. Only then does a bot check mean "log in again":
+# YouTube shows logged-in accounts bot checks too, when it limits them.
+LOGGED_OUT = "account cookies are no longer valid"
+
+
 class DownloadError(Exception):
     """unexplained: yt-dlp gave no error line (it crashed, was killed, or found nothing), so it may well work through another route.
     try_later: the site is limiting the account that always logs in to it, so the job should go back to the queue (see jobs)."""
@@ -153,15 +158,17 @@ class Cookies:
         elif spec:
             self.file = Path(spec).expanduser()
 
-    async def refresh(self, client: httpx.AsyncClient) -> None:
+    async def refresh(self, client: httpx.AsyncClient) -> bool:
+        """Download the cookies again, if they come from a URL. True if they changed."""
         if not (self.url and self.file):
-            return
+            return False
         try:
             response = await client.get(self.url, follow_redirects=True, timeout=30)
             response.raise_for_status()
         except httpx.HTTPError as exc:
             log.warning("Could not refresh cookies: %s", exc)
-            return
+            return False
+        changed = not self.file.exists() or self.file.read_bytes() != response.content
         self.file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         temp = self.file.with_suffix(".tmp")
         temp.touch(mode=0o600)  # an account's session: only the bot may read it
@@ -169,6 +176,11 @@ class Cookies:
         temp.write_bytes(response.content)
         temp.replace(self.file)
         log.info("Cookies refreshed: %s", self.file)
+        return changed
+
+    def describe(self) -> str:
+        """Where they come from, fit for logs and alerts."""
+        return url_for_logs(self.url) if self.url else str(self.file)
 
     def args(self, job_dir: Path) -> list[str]:
         if not (self.file and self.file.exists()):
@@ -277,6 +289,8 @@ async def download(
         log.info("yt-dlp reported errors, but every file arrived: %s", "; ".join(errors)[-500:])
     elif failed or not count:
         error = classify_error(errors or list(tail))
+        if error == "blocked" and any(LOGGED_OUT in line for line in tail):
+            error = "logged_out"
         if errors:
             raise DownloadError(error, "; ".join(errors)[-500:])
         # No error line: yt-dlp's last lines say how far it got

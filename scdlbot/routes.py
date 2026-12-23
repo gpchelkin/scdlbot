@@ -37,8 +37,8 @@ DEFAULT = "default"  # [sites] entry for every site not listed
 EVERY_SITE = "*"  # an account's always for COOKIES_FILE without a routes file
 # Errors that say more about the route than about the link: such a download is tried once more through another route,
 # and they count against the route (with timeouts) when RouteWatch decides to leave it out:
-RETRY_ERRORS = frozenset({"blocked", "network"})
-ROUTE_ERRORS = RETRY_ERRORS | {"timeout"}
+ROUTE_ERRORS = frozenset({"blocked", "network", "timeout"})
+RETRY_ERRORS = frozenset({"blocked", "network", "logged_out"})  # "logged_out" says more about the account: see RoutePool.note_limit
 # Errors that a logged-in account may not get (Instagram's "empty media response", age and audience limits, stories):
 LOGIN_ERRORS = frozenset({"login", "restricted"})
 # An account whose last this many downloads that needed a login all failed is probably logged out, blocked or under a
@@ -47,13 +47,17 @@ LOGIN_ERRORS = frozenset({"login", "restricted"})
 # Besides login errors, a blocked session may look like anything: Instagram's "Please wait a few minutes before you
 # try again" (HTTP 401) comes out of yt-dlp as "Failed to parse JSON", code "failed".
 LOGIN_STREAK = 8
-LOGIN_STREAK_ERRORS = LOGIN_ERRORS | ROUTE_ERRORS | {"failed"}
+LOGIN_STREAK_ERRORS = LOGIN_ERRORS | ROUTE_ERRORS | {"failed", "logged_out"}
 LOGIN_EXCLUSION = 24 * 3600
 # A site limits an always account (YouTube: "Sign in to confirm you're not a bot", "Your account has been rate-limited") in
 # waves: refusals come mixed with good downloads, with streaks of a minute or so (2026-12). After this many refusals in a
 # row its downloads wait PAUSE seconds, and twice as long each time the first one after a pause is refused too, up to PAUSE_MAX:
 PAUSE_STREAK = 5
 PAUSE, PAUSE_MAX = 180, 900
+# If the refusals say that the account is logged out, or the longest pause didn't help either, waiting is no use: the owner
+# is told to log in again, and downloads fail at once, except for a few after each pause, to see if it works again.
+# The owner isn't told again sooner than this, unless new cookies worked in between (old ones may still work now and then):
+LOGGED_OUT_REPEAT = 6 * 3600
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,31}")
 PROXY_SCHEMES = ("http", "https", "socks4", "socks4a", "socks5", "socks5h")
 
@@ -125,6 +129,9 @@ class Limit:
     streak: int = 0
     pause: int = 0  # seconds of the last pause, 0 after a good download
     until: float = 0
+    down: str | None = None  # error code of its downloads while waiting is no use, None after a good download
+    told: float = float("-inf")  # when the owner was last told about that
+    new_cookies: bool = False  # they changed, and no download worked since
 
 
 def make_route(name: str, proxy: str | None, source_address: str | None) -> Route:
@@ -304,21 +311,58 @@ class RoutePool:
         """Seconds until a route of the site can be used; 0 unless all of them are paused."""
         return min(self.paused(site, route.name) for route in self.in_use(site))
 
-    def note_limit(self, site: str, route: Route, code: str | None) -> None:
-        """How a download through a site's always account went: too many refusals in a row pause it."""
+    def refused(self, site: str) -> str | None:
+        """The error code for the site's downloads, if waiting for the end of the pause is no use (Limit.down)."""
+        if not self.pause_left(site):
+            return None
+        codes = [self.limits[(site, route.name)].down for route in self.in_use(site)]
+        return codes[0] if all(codes) else None
+
+    def new_cookies(self, cookies: Cookies) -> None:
+        """An account's cookies changed: its next downloads try them right away."""
+        for (site, route), account in self.always.items():
+            for (limited, name), limit in self.limits.items():
+                if account.cookies is cookies and name == route and site in (limited, EVERY_SITE):
+                    limit.until, limit.new_cookies = 0, True
+
+    def note_limit(self, site: str, route: Route, code: str | None) -> str | None:
+        """How a download through a site's always account went: too many refusals in a row pause it.
+        Returns a message for the owner if it has to be logged in again."""
         if not route.account or route.via:
-            return
+            return None
         limit = self.limits[(site, route.name)]
         if code is None:
             limit.streak = limit.pause = 0
-        elif code == "blocked" and not self.paused(site, route.name):  # downloads that were running when the pause began don't count
+            limit.down = None
+            if limit.new_cookies:
+                limit.new_cookies, limit.told = False, float("-inf")
+        elif code in ("blocked", "logged_out") and not self.paused(site, route.name):  # downloads that were running when the pause began don't count
             limit.streak += 1
             if limit.streak >= PAUSE_STREAK or limit.pause:
+                if code == "logged_out" or limit.pause >= PAUSE_MAX:
+                    limit.down = code
                 limit.pause = min(limit.pause * 2 or PAUSE, PAUSE_MAX)
                 limit.until = time.time() + limit.pause
                 limit.streak = 0
                 observe.ACCOUNT_PAUSES.labels(site_label(site), route.name).inc()
                 log.info("%s keeps limiting %s on %s: its downloads wait %d s", site, route.account, route.name, limit.pause)
+                if limit.down and time.time() - limit.told >= LOGGED_OUT_REPEAT:
+                    limit.told = time.time()
+                    return self._logged_out_message(site, route, limit.down)
+        return None
+
+    def _logged_out_message(self, site: str, route: Route, code: str) -> str:
+        name, account = html.escape(site), self.accounts.get(route.account or "")
+        what = (
+            f"has logged out the account <b>{html.escape(route.account or '')}</b> ({html.escape(route.name)})"
+            if code == "logged_out"
+            else f"has refused every download of the account <b>{html.escape(route.account or '')}</b> ({html.escape(route.name)}) for over half an hour. It's probably logged out"
+        )
+        where = f", where its cookies come from: {html.escape(account.cookies.describe())}" if account else ""
+        return (
+            f"🔑 <b>{name}</b> {what}. <b>Please log in again</b>{where}.\n"
+            f"Until then {name} links fail right away. New cookies are used as soon as the bot has them (at once after systemctl reload scdlbot)."
+        )
 
     def for_site(self, site: str, route: Route) -> Route:
         """The route as the site's downloads use it: with the cookies of the account that always logs in to the site

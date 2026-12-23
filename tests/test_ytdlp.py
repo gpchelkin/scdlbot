@@ -221,3 +221,26 @@ async def test_downloaded_cookies_are_only_for_the_bot(tmp_path):
     assert cookies.file.read_bytes() == b"SQLite format 3\0"
     assert stat.S_IMODE(cookies.file.stat().st_mode) == 0o600 and stat.S_IMODE(cookies.file.parent.stat().st_mode) == 0o700
     assert cookies.args(tmp_path) == ["--cookies-from-browser", f"firefox:{tmp_path / 'firefox' / 'profile'}"]
+
+
+async def test_bot_check_with_invalid_cookies_means_logged_out(monkeypatch, tmp_path):
+    from scdlbot.ytdlp import DownloadError
+
+    bot_check = "ERROR: [youtube] x: Sign in to confirm you’re not a bot. Use --cookies-from-browser or --cookies for the authentication"
+    warning = "WARNING: [youtube] The provided YouTube account cookies are no longer valid. They have likely been rotated in the browser as a security measure."
+    for error, script in (("logged_out", f"import sys\nprint({warning!r}, file=sys.stderr)\n"), ("blocked", "import sys\n")):
+        with pytest.raises(DownloadError) as caught:
+            await run_fake_ytdlp(monkeypatch, tmp_path, extra_error=bot_check, script=script, url="https://youtu.be/x")
+        assert caught.value.code == error
+
+
+async def test_refresh_tells_if_the_cookies_changed(tmp_path):
+    import httpx
+
+    from scdlbot.ytdlp import Cookies
+
+    cookies, content = Cookies("http://cookies.test/cookies.txt", tmp_path / "cookies.txt"), b"one"
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(200, content=content))) as client:
+        assert await cookies.refresh(client) and not await cookies.refresh(client)
+        content = b"two"
+        assert await cookies.refresh(client)

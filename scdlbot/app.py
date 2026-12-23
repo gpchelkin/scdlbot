@@ -182,7 +182,8 @@ async def refresh_cookies(rt: Runtime) -> None:
     while True:
         await asyncio.sleep(rt.cfg.cookies_refresh)
         for cookies in rt.queue.routes.cookies():
-            await cookies.refresh(rt.http)
+            if await cookies.refresh(rt.http):
+                rt.queue.routes.new_cookies(cookies)
 
 
 def check_routes(pool: RoutePool) -> None:

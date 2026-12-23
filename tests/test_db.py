@@ -129,6 +129,10 @@ async def test_recent_results():
         if status != "queued":
             await db.finish_job(job)
     assert sorted(await db.recent_results(0), key=str) == sorted([("YouTube", None, 2), ("YouTube", "login", 1)], key=str)
+    await db._run("UPDATE jobs SET created_at = created_at - 3600")  # they waited an hour in the queue, and finished just now
+    assert sum(count for _, _, count in await db.recent_results(db_now() - 1800)) == 3
+    await db._run("UPDATE jobs SET finished_at = finished_at - 3600")
+    assert await db.recent_results(db_now() - 1800) == []
     await db.close()
 
 

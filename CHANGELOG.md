@@ -14,6 +14,10 @@
 - "Wait a bit" says the place in the queue after pressing 🎵, 🎬 or ⬇️ too, not only for links downloaded right away.
 - "Wait a bit" goes away when a message has both links downloaded right away and links it asked about first: one of its two
   "wait a bit" messages stayed if its links finished before the others.
+- When YouTube logs its account out, the owner gets a message to log in again, and YouTube links fail right away with that
+  reason (error `logged_out`) instead of waiting in the queue first. New cookies are tried as soon as the bot has them.
+- The owner's alert about a failing site counts the downloads that finished in the last `ALERT_WINDOW` seconds. It counted
+  only links also sent in that time, so it missed a site whose links waited in the queue for longer before they failed.
 - Servers that don't answer have their own error, `stalled`, in replies, metrics and alerts.
 - Yandex Music links are treated as unsupported for now: every download failed.
 - Albums with both audio and videos (a TikTok user's page) are sent as two: Telegram refuses a mixed one.

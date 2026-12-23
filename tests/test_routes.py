@@ -292,3 +292,48 @@ def test_anonymous_routes_are_never_paused():
     for _ in range(20):
         pool.note_limit("SoundCloud", pool.pick("SoundCloud"), "blocked")
     assert pool.pause_left("SoundCloud") == 0
+
+
+def test_owner_is_told_once_to_log_in_again(monkeypatch):
+    from scdlbot import routes
+    from scdlbot.routes import LOGGED_OUT_REPEAT, PAUSE_MAX, PAUSE_STREAK
+
+    now = 1_000_000.0
+    monkeypatch.setattr(routes, "time", type("Clock", (), {"time": staticmethod(lambda: now)}))
+    cookies = Cookies("firefox:/p:http://100.64.0.10:8765/cookies.sqlite", Path("/x"))
+    pool = RoutePool([Route("che1")], {}, [Account("firefox", "che1", cookies, always=("YouTube",))])
+    che1 = pool.pick("YouTube")
+
+    def refuse(code: str, times: int = 1) -> list[str]:
+        return [text for _ in range(times) if (text := pool.note_limit("YouTube", che1, code))]
+
+    assert refuse("logged_out", PAUSE_STREAK - 1) == [] and pool.refused("YouTube") is None
+    (text,) = refuse("logged_out")
+    assert "log in again" in text and "firefox" in text and "http://100.64.0.10:8765" in text
+    assert pool.refused("YouTube") == "logged_out" and pool.refused("SoundCloud") is None
+
+    now += pool.pause_left("YouTube")
+    assert pool.refused("YouTube") is None  # the next download checks if it works again
+    assert refuse("logged_out") == [] and pool.refused("YouTube") == "logged_out"  # it doesn't, and the owner knows already
+    now += pool.pause_left("YouTube")
+    pool.note_limit("YouTube", che1, None)  # the old cookies may work now and then: that's no reason to tell again
+    assert refuse("logged_out", PAUSE_STREAK) == [] and pool.refused("YouTube") == "logged_out"
+    now += LOGGED_OUT_REPEAT
+    assert len(refuse("logged_out")) == 1  # a reminder
+
+    pool.new_cookies(Cookies("/other.txt", Path("/x")))
+    assert pool.refused("YouTube") == "logged_out"
+    pool.new_cookies(cookies)
+    assert pool.pause_left("YouTube") == 0  # tried right away
+    pool.note_limit("YouTube", che1, None)
+    assert len(refuse("logged_out", PAUSE_STREAK)) == 1  # logged out again after a new login: news
+
+    # Cookies that expired give no sign but refusals, which don't stop even after the longest pause:
+    pool.update(list(pool.routes.values()), {}, list(pool.accounts.values()))
+    assert refuse("blocked", PAUSE_STREAK) == []
+    while pool.pause_left("YouTube") < PAUSE_MAX:
+        now += pool.pause_left("YouTube")
+        assert refuse("blocked") == [] and pool.refused("YouTube") is None
+    now += PAUSE_MAX
+    (text,) = refuse("blocked")
+    assert "probably logged out" in text and pool.refused("YouTube") == "blocked"
